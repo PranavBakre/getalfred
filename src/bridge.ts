@@ -2334,9 +2334,10 @@ export class Bridge {
     }
     const spoke = () => this.thinkerSpokeAt >= b.wallAt || (queueState(this.store.db, null).lastReplyAt ?? 0) >= b.wallAt
     const quiet = b.unsent || this.previewIsLast()
+    const pointsBack = b.pieces.some(p => p.quoted) // the talker never sees what he quoted
     // A greeting, a thanks: the talker answers and the thinker gets no turn for it. Never when the
     // thinker just asked him something ("ok" / "yes" is then an answer), and only if he was really told.
-    if (waiting && out?.route === 'chat' && out.say && !quiet && !this.assistantAsked && await this.sayTalk(out.say)) {
+    if (waiting && out?.route === 'chat' && out.say && !quiet && !pointsBack && !this.assistantAsked && await this.sayTalk(out.say)) {
       this.store.closeHeld(id, 'consumed')
       this.addNote(`he sent "${textOf(b.pieces[0]).slice(0, 200)}"; the quick talker replied: "${out.say}". No reply needed.`)
       this.freeWait.delete(id); this.routing.delete(id)
@@ -2360,9 +2361,9 @@ export class Bridge {
     let route: Route = out?.route ?? 'new'
     let say = out?.say ?? ''
     const answered = !!say // the talker's own words; the fixed line below is not an answer to "done?"
-    // One verdict can't be trusted to cover every message of a burst ("done?" + "also add September"):
-    // only a single message is ever answered by the talker alone.
-    if ((route === 'status' || route === 'duplicate') && b.pieces.length > 1) route = 'new'
+    // One verdict can't be trusted to cover every message of a burst ("done?" + "also add September"),
+    // nor a reply to a message it never saw: only a single, unquoted message is ever answered by the talker alone.
+    if ((route === 'status' || route === 'duplicate') && (b.pieces.length > 1 || b.pieces.some(p => p.quoted))) route = 'new'
     // If the turn ended while the talker was thinking, the thinker answers in a moment: stay quiet.
     // If the thinker can't be seen at all (start-up, a stuck screen), claim nothing about what it is doing.
     const turn = await this.turnNow()

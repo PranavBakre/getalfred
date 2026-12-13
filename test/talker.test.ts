@@ -181,6 +181,37 @@ test('"ok" after the thinker asked him something is an answer: it always reaches
   } finally { await bridge.stop() }
 })
 
+test('a reply to an earlier message is never answered by the talker alone: the thinker gets it with what he quoted (13 Dec 2026: "Which tab was this?" got "let me find out" and nothing after)', async () => {
+  const r = rig([{ emoji: '🤔', route: 'chat', say: 'Good question, let me find out which tab that was.' }])
+  const { bridge, sock, http } = await startBridge({ deps: r.deps })
+  try {
+    sock.emit('messages.upsert', { type: 'notify', messages: [selfMsg('R1', 'Which tab was this, by the way?', { quotedId: 'OLD1' })] })
+    await until(() => bridge.store.lastSeq() > 0)
+    const got = await messages(http)
+    assert.equal(got.length, 1)
+    assert.equal(got[0].payload.quoted.text, 'earlier')
+    await tick(250)
+    assert.equal(texts(sock).filter((t: string) => /let me find out/.test(t)).length, 0, 'no talker line standing in for the answer')
+  } finally { await bridge.stop() }
+})
+
+test('while busy, a "done?" that replies to an earlier message is not answered from the board alone: the thinker gets it after the turn', async () => {
+  const r = rig([{ emoji: '👀', route: 'status', say: 'Not yet: sorting the October photos.' }])
+  const { bridge, sock, http } = await startBridge({ deps: r.deps })
+  try {
+    r.turn = true
+    sock.emit('messages.upsert', { type: 'notify', messages: [selfMsg('R2', 'is this done?', { quotedId: 'OLD2' })] })
+    await until(() => texts(sock).length === 1)
+    assert.match(texts(sock)[0], /Not yet/, 'he still hears the board right away')
+    r.turn = false
+    await until(() => bridge.store.lastSeq() > 0)
+    const got = await messages(http)
+    assert.equal(got.length, 1)
+    assert.equal(got[0].payload.quoted.text, 'earlier')
+    assert.equal(got[0].payload.talkerSaid, 'Not yet: sorting the October photos.')
+  } finally { await bridge.stop() }
+})
+
 test('small talk with nothing to say ("ok", an emoji) goes to the thinker silently; a slow talker never holds a message back', async () => {
   // (a) chat with no line
   let r = rig([{ emoji: '👍', route: 'chat', say: '' }])
