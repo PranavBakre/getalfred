@@ -8,8 +8,9 @@
 //    (the session's SendMessage tool, by the name listed here), never through these files.
 //  - Codex keeps each conversation in ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl (its first line says the
 //    folder and what started it; task_started / task_complete / approval requests follow). Measured on Codex
-//    CLI 0.172.0. A message to one goes through `codex queue --thread <id> --message <text>` (Codex's own
-//    command); the session picks it up at its next turn.
+//    CLI 0.172.0. A message to one goes through `codex queue --thread <id> --message <text> --resume` (Codex's own
+//    command; --resume wakes a chat that sits idle). It lands in the rollout as a user response_item (no
+//    user_message event), then task_complete carries the answer (measured on Codex CLI 0.177.4, 13 Dec 2026).
 //  - Antigravity CLI (`agy`: Google's agent for the terminal, on Gemini; Gemini CLI's own users on Google's
 //    consumer plans moved to it in June 2026) keeps one summary row per conversation in
 //    ~/.gemini/antigravity-cli/conversation_summaries.db (SQLite; opened read-only): its folder (workspace_uris),
@@ -55,6 +56,8 @@ export type Agent = {
   app: boolean
   lastAsk?: string
   lastSaid?: string
+  /** Codex: its rollout file (an answer to a queued message is read from it) */
+  file?: string
   /** Codex: its whole last answer (the A2A address passes it back as the task's result) */
   lastSaidFull?: string
   /** Codex: when the last user message and the last finished turn were (ms) */
@@ -210,6 +213,50 @@ function recentRollouts(root: string, sinceMs: number): string[] {
   return out
 }
 
+/** What a user message in a Codex rollout says; undefined for Codex's own context blocks (environment, AGENTS.md). */
+export function codexUserText(content: unknown): string | undefined {
+  if (!Array.isArray(content)) return undefined
+  const t = content.filter((c: any) => typeof c?.text === 'string').map((c: any) => c.text).join(' ').trim()
+  if (!t || /^<(environment_context|user_instructions|user_shell_command|turn_aborted)\b/.test(t) || t.startsWith('# AGENTS.md instructions')) return undefined
+  return t
+}
+
+const same = (a: string, b: string) => a.replace(/\s+/g, ' ').trim() === b.replace(/\s+/g, ' ').trim()
+
+/**
+ * Codex's answer to one queued message: reads only what the rollout gained after `from` (its size when the message
+ * was queued), finds that very message (its words, not any newer one: two messages queued close together each get
+ * their own turn's answer) and the first finished turn after it. asked = Codex has taken it; answer = once done.
+ */
+export function codexAnswer(file: string, from: number, message: string): { asked: boolean; answer?: string } {
+  let text = ''
+  try {
+    const size = statSync(file).size
+    if (size <= from) return { asked: false }
+    const buf = Buffer.alloc(size - from)
+    const fd = openSync(file, 'r')
+    try { readSync(fd, buf, 0, buf.length, from) } finally { closeSync(fd) }
+    text = buf.toString('utf8')
+  } catch { return { asked: false } }
+  let asked = false, said: string | undefined
+  for (const e of lines(text)) {
+    const pl = e.payload ?? {}
+    if (!asked) {
+      const u = e.type === 'response_item' && pl.type === 'message' && pl.role === 'user' ? codexUserText(pl.content)
+        : e.type === 'event_msg' && pl.type === 'user_message' && typeof pl.message === 'string' ? pl.message : undefined
+      if (u && same(u, message)) asked = true
+      continue
+    }
+    if (e.type === 'response_item' && pl.type === 'message' && pl.role === 'assistant') {
+      const t = Array.isArray(pl.content) ? pl.content.filter((c: any) => c?.type === 'output_text' && typeof c.text === 'string').map((c: any) => c.text).join('\n') : ''
+      if (t) said = t
+    } else if (e.type === 'event_msg' && pl.type === 'task_complete') {
+      return { asked, answer: String(pl.last_agent_message || said || '') }
+    }
+  }
+  return { asked }
+}
+
 export function codexAgents(o: AgentSources = {}): Agent[] {
   const root = join(o.codexDir ?? join(homedir(), '.codex'), 'sessions')
   if (!existsSync(root)) return []
@@ -230,6 +277,13 @@ export function codexAgents(o: AgentSources = {}): Agent[] {
     for (const e of lines(tail(p))) {
       const t = Date.parse(e.timestamp ?? '') || 0
       const pl = e.payload ?? {}
+      // a message queued with `codex queue` shows up only as a user response_item, never as a user_message event
+      // (measured on Codex CLI 0.177.4, 13 Dec 2026): without this its answer was never matched to it
+      if (e.type === 'response_item' && pl.type === 'message' && pl.role === 'user') {
+        const said = codexUserText(pl.content)
+        if (said) { lastAsk = said; lastAskAt = t }
+        continue
+      }
       if (e.type !== 'event_msg') continue
       if (pl.type === 'task_started') { lastStart = t; turnStartedAt = t }
       else if (pl.type === 'task_complete') { lastDone = t; turnsDone++; if (pl.last_agent_message) lastSaid = pl.last_agent_message }
@@ -244,7 +298,7 @@ export function codexAgents(o: AgentSources = {}): Agent[] {
     else if (lastStart > lastDone && now - mtime < 10 * 60_000) { state = 'working'; since = lastStart }
     const folder = basename(cwd) || cwd
     out.push({
-      kind: 'codex', name: `Codex ${folder}`, address: String(m.id), key: `codex:${m.id}`, cwd, folder, state, since,
+      kind: 'codex', name: `Codex ${folder}`, address: String(m.id), key: `codex:${m.id}`, file: p, cwd, folder, state, since,
       app: /desktop|app/i.test(String(m.originator ?? '')) || m.source === 'vscode',
       lastAsk: oneLine(lastAsk), lastSaid: oneLine(lastSaid, 90), lastSaidFull: lastSaid?.slice(0, 4000), lastAskAt, lastDoneAt: lastDone, turnStartedAt, turnsDone, approvals,
       waitingFor: state === 'waiting' ? 'your OK' : undefined,

@@ -290,12 +290,14 @@ test('a ping when a long job finishes or an agent waits for him; short turns and
 test('"tell web-fixes to run the tests": a Claude Code session is reached with the session\'s own SendMessage; a Codex one with codex queue', async () => {
   const f = fakeAgents()
   const told: [string, string][] = []
-  const b = await startBridge({ deps: { timings: FAST, agentTickMs: 0, agentSources: { claudeDir: f.claude, codexDir: f.codex, alive }, tellCodex: async (t, m) => { told.push([t, m]); return 'Queued message 1 for thread ' + t } } })
+  const b = await startBridge({ deps: { timings: FAST, agentTickMs: 0, codexWaitMs: 0, agentSources: { claudeDir: f.claude, codexDir: f.codex, alive }, tellCodex: async (t, m) => { told.push([t, m]); return 'Queued message 1 for thread ' + t } } })
   try {
     const c = await b.http('POST', '/agents/tell', { to: 'web-fixes', message: 'run the tests' })
     assert.equal(c.body.via, 'SendMessage'); assert.equal(c.body.to, 'web-fixes')
     const x = await b.http('POST', '/agents/tell', { to: 'Codex api', message: 'also add a test' })
     assert.equal(x.body.via, 'codex queue')
+    assert.equal(x.body.answered, false)
+    assert.match(x.body.text, /Do not tell him it has not answered/)
     assert.deepEqual(told, [['11111111-aaaa', 'also add a test']])
     assert.equal((await b.http('POST', '/agents/tell', { to: 'nobody', message: 'x' })).status, 404)
     // never a guess between two: "Codex" fits no single agent by its start? It fits one here; "no" fits notes only
@@ -305,6 +307,76 @@ test('"tell web-fixes to run the tests": a Claude Code session is reached with t
   } finally { await b.bridge.stop() }
   const b2 = await startBridge({ deps: { agentTickMs: 0, features: off('agents') } })
   try { assert.equal((await b2.http('GET', '/agents')).status, 403, 'switched off: no list, no messages') } finally { await b2.bridge.stop() }
+})
+
+test('"tell codex …" waits for its answer: a queued message (a user response_item, no user_message event) and the turn that takes it', async () => {
+  const f = fakeAgents()
+  const p = join(f.day, 'rollout-2026-11-27T10-00-00-11111111-aaaa.jsonl')
+  const item = (at: number, payload: object) => JSON.stringify({ timestamp: new Date(at).toISOString(), type: 'response_item', payload }) + '\n'
+  const evAt = (at: number, payload: object) => JSON.stringify({ timestamp: new Date(at).toISOString(), type: 'event_msg', payload }) + '\n'
+  // the turn that was running finishes first: that is not the answer to his message
+  writeFileSync(p, readFileSync(p, 'utf8') + evAt(Date.now() - 60_000, { type: 'task_complete', last_agent_message: 'Rate limits are in.' }))
+  // Codex as it really writes a queued message (Codex CLI 0.177.4): task_started, a user response_item, then the answer
+  const tellCodex = async () => {
+    setTimeout(() => {
+      const t = Date.now()
+      writeFileSync(p, readFileSync(p, 'utf8') + evAt(t, { type: 'task_started' })
+        + item(t, { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'what is the limit per key?' }] })
+        + item(t + 1, { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '60 a minute per key.' }] })
+        + evAt(t + 2, { type: 'task_complete', last_agent_message: '60 a minute per key.' }))
+    }, 300)
+    return 'Queued message 1 for thread 11111111-aaaa.'
+  }
+  const b = await startBridge({ deps: { timings: FAST, agentTickMs: 0, codexWaitMs: 10_000, codexPollMs: 100, agentSources: { claudeDir: f.claude, codexDir: f.codex, alive }, tellCodex } })
+  try {
+    const r = await b.http('POST', '/agents/tell', { to: 'Codex api', message: 'what is the limit per key?' })
+    assert.equal(r.body.answered, true)
+    assert.match(r.body.text, /60 a minute per key\./)
+    assert.doesNotMatch(r.body.text, /Rate limits are in/)
+    // the agents list shows the queued message as its last ask
+    assert.equal(listAgents({ claudeDir: f.claude, codexDir: f.codex, alive }).find(a => a.kind === 'codex')?.lastAsk, 'what is the limit per key?')
+  } finally { await b.bridge.stop() }
+})
+
+test('a Codex answer that comes after the wait: the bridge shows it to him itself, once', async () => {
+  const f = fakeAgents()
+  const p = join(f.day, 'rollout-2026-11-27T10-00-00-11111111-aaaa.jsonl')
+  const b = await startBridge({ deps: { timings: FAST, agentTickMs: 0, a2aPollMs: 0, codexTickMs: 0, codexWaitMs: 0, agentSources: { claudeDir: f.claude, codexDir: f.codex, alive }, tellCodex: async () => 'Queued.' } })
+  try {
+    const r = await b.http('POST', '/agents/tell', { to: 'Codex api', message: 'ship it' })
+    assert.equal(r.body.answered, false)
+    await b.bridge.codexTick()
+    assert.equal(b.sock.toSelf().filter((m: any) => /answered/.test(m.content.text ?? '')).length, 0, 'nothing yet')
+    const t = Date.now() + 5
+    writeFileSync(p, readFileSync(p, 'utf8')
+      + JSON.stringify({ timestamp: new Date(t).toISOString(), type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'ship it' }] } }) + '\n'
+      + JSON.stringify({ timestamp: new Date(t + 1).toISOString(), type: 'event_msg', payload: { type: 'task_complete', last_agent_message: 'Shipped: v2 is live.' } }) + '\n')
+    await b.bridge.codexTick()
+    await b.bridge.codexTick()
+    const shown = b.sock.toSelf().filter((m: any) => /Codex api answered: Shipped: v2 is live\./.test(m.content.text ?? ''))
+    assert.equal(shown.length, 1)
+  } finally { await b.bridge.stop() }
+})
+
+test('codexAnswer: each queued message gets its own turn\'s answer, read only from what was written after it was queued', async () => {
+  const { codexAnswer } = await import('../src/lib/agents.ts')
+  const dir = tmp(), p = join(dir, 'rollout.jsonl')
+  const line = (type: string, payload: object) => JSON.stringify({ timestamp: new Date().toISOString(), type, payload }) + '\n'
+  const user = (text: string) => line('response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text }] })
+  writeFileSync(p, line('session_meta', { id: 'x' }) + user('old ask') + line('event_msg', { type: 'task_complete', last_agent_message: 'old answer' }))
+  const from = readFileSync(p).length
+  assert.deepEqual(codexAnswer(p, from, 'first'), { asked: false })
+  // two messages queued close together: Codex runs them one after the other
+  writeFileSync(p, readFileSync(p, 'utf8') + line('event_msg', { type: 'task_started' }) + user('first')
+    + line('response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'answer one' }] }))
+  assert.deepEqual(codexAnswer(p, from, 'first'), { asked: true }, 'taken, not done yet')
+  writeFileSync(p, readFileSync(p, 'utf8') + line('event_msg', { type: 'task_complete', last_agent_message: 'answer one' })
+    + line('event_msg', { type: 'task_started' }) + user('second') + line('event_msg', { type: 'task_complete', last_agent_message: 'answer two' }))
+  assert.equal(codexAnswer(p, from, 'first').answer, 'answer one')
+  assert.equal(codexAnswer(p, from, 'second').answer, 'answer two')
+  // Codex's own context blocks are never his message
+  writeFileSync(p, readFileSync(p, 'utf8') + user('<environment_context>cwd</environment_context>'))
+  assert.equal(codexAnswer(p, from, '<environment_context>cwd</environment_context>').asked, false)
 })
 
 // ---------------------------------------------------------------------------------------------- updates and removal

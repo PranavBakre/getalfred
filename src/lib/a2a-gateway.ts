@@ -90,7 +90,7 @@ const KIND_LABEL: Record<Agent['kind'], string> = {
 }
 const HOW: Record<Agent['kind'], string> = {
   claude: 'Claude Code sessions take messages only from another Claude Code session, so a message for this one is shown to the owner in WhatsApp, and he decides whether to pass it on.',
-  codex: 'A message is queued with Codex\'s own command; it picks it up at its next turn, and its answer comes back as this task\'s result.',
+  codex: 'A message is queued with Codex\'s own command; it takes it now, or when its current turn ends, and its answer comes back as this task\'s result.',
   antigravity: 'A message is typed into the Terminal tab it runs in (it has no other way in), only while it is not busy; the task completes when it is done, and its answer stays in that tab.',
   gemini: 'A message is typed into the Terminal tab it runs in (it has no other way in); its answer stays in that tab.',
   cursor: 'A message is typed into the Terminal tab it runs in (it has no other way in); its answer stays in that tab.',
