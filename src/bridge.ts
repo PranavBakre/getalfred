@@ -2348,6 +2348,7 @@ export class Bridge {
     await this.pump() // to the thinker first, then the line
     if (quiet || this.spell) return // while Claude refuses, she got the "still" line instead of an "on it"
     if (!out) { this.armSlowLine(b.wallAt, ON_IT_LINE); return } // talker down: the fixed line, only if the thinker is still silent later
+    if (pointsBack && out.route === 'chat') { this.armSlowLine(b.wallAt, ON_IT_LINE); return } // its line was meant as the whole reply
     if (out.route !== 'new' && out.route !== 'steer') return
     // One "on it" per stretch: a second ask a moment later does not get another.
     if (spoke() || Date.now() - this.lastTalkAt < this.t.talkGapMs) return

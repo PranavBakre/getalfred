@@ -183,15 +183,16 @@ test('"ok" after the thinker asked him something is an answer: it always reaches
 
 test('a reply to an earlier message is never answered by the talker alone: the thinker gets it with what he quoted (13 Dec 2026: "Which tab was this?" got "let me find out" and nothing after)', async () => {
   const r = rig([{ emoji: '🤔', route: 'chat', say: 'Good question, let me find out which tab that was.' }])
-  const { bridge, sock, http } = await startBridge({ deps: r.deps })
+  const { bridge, sock, http } = await startBridge({ deps: { ...r.deps, timings: { ...FAST, slowMs: 400 } } })
   try {
     sock.emit('messages.upsert', { type: 'notify', messages: [selfMsg('R1', 'Which tab was this, by the way?', { quotedId: 'OLD1' })] })
     await until(() => bridge.store.lastSeq() > 0)
     const got = await messages(http)
     assert.equal(got.length, 1)
     assert.equal(got[0].payload.quoted.text, 'earlier')
-    await tick(250)
-    assert.equal(texts(sock).filter((t: string) => /let me find out/.test(t)).length, 0, 'no talker line standing in for the answer')
+    r.turn = true // the thinker is working on it and has not answered yet
+    await tick(600)
+    assert.deepEqual(texts(sock), [`⚛️ ${ON_IT_LINE}`], 'no talker line standing in for the answer; the fixed line only while the thinker is slow')
   } finally { await bridge.stop() }
 })
 
