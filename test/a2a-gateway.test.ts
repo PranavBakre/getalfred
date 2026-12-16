@@ -55,6 +55,9 @@ async function gatewayBridge(o: { features?: KitSettings; clis?: Agent[]; extra?
     a2aGateway: { port: 0, token: TOKEN },
     ...(o.extra ?? {}),
   } })
+  // these stories are about what reaches his chat: he is on his phone (laptop updates stay on the Mac otherwise,
+  // test/laptop-asks.test.ts)
+  b.bridge.laptop.open(24 * 3600_000)
   const base = b.bridge.gateway ? `http://127.0.0.1:${b.bridge.gateway.port}` : ''
   const call = async (path: string, init: { method?: string; body?: any; headers?: Record<string, string>; token?: string | null } = {}) => {
     const r = await fetch(base + path, {

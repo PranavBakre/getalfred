@@ -62,6 +62,7 @@ import { NO_APPS_ON_SIGNIN, appOffText, appOnText, appUnknownText, appsListText,
 import { AWAKE_OFF, AWAKE_ON, AWAY_FOR_LOGINS, KEEP_AWAKE_FILE, KeepAwake, WHATSAPP_APP, atMac, awakeWords, loggedOutNote, notifyMac, openWhatsAppOnce, readSwitch, writeSwitch } from './lib/mac.ts'
 import { VOICE_NOT_READY, VOICE_READY, transcribe, voiceReady } from './lib/transcribe.ts'
 import { type BlockedKind, type BridgeSpell, blockedLine, readSpell, stillLine, writeSpell } from './lib/claude-blocked.ts'
+import { LAPTOP_TAG, LaptopAsks, askAnswer, closedText, laptopWords, notNowText, openText } from './lib/laptop-asks.ts'
 import { MAX_MINUTES as TALK_MAX_MINUTES, TalkError, TalkForMe, type TalkCommand, type TalkWindow, parseTalkCommand, renderWindow, replyProblem } from './lib/talkforme.ts'
 
 export { STATE_DIR }
@@ -394,6 +395,8 @@ export type BridgeDeps = {
   a2aGateway?: { port: number; token: string }
   /** how often the grouped A2A lines to him are looked at (ms; 0 = never, tests call flushA2ALines) */
   a2aLinesMs?: number
+  /** how often held laptop asks are looked at (ms; 0 = never, tests call laptopTick) */
+  laptopTickMs?: number
   /** is the chat-history helper installed and allowed? (for the line after "turn on old chats") */
   historyReady?: () => boolean
   /** the person's add-ons folder (default: next to the state folder) */
@@ -537,6 +540,9 @@ export class Bridge {
   a2aLines!: LineBatcher
   private callers!: Callers
   private a2aLinesTimer: NodeJS.Timeout | null = null
+  /** laptop asks: agent pings and A2A lines held on this Mac unless he opened a window (src/lib/laptop-asks.ts) */
+  laptop!: LaptopAsks
+  private laptopTimer: NodeJS.Timeout | null = null
   server: ReturnType<typeof createServer> | null = null
 
   constructor(d: BridgeDeps) {
@@ -572,6 +578,7 @@ export class Bridge {
     this.talkBudget = new TalkBudget(clock)
     this.exchanges = new Exchanges(() => Number(this.store.getMeta('his_last_at') ?? 0) || 0, clock)
     this.a2aLines = new LineBatcher(clock, join(d.stateDir, 'a2a-lines.json'))
+    this.laptop = new LaptopAsks(d.stateDir, clock)
     this.callers = new Callers(clock)
     // the Mac's sleep: a tick that comes far later than it should means the Mac slept (or was off) in between
     const sleepEvery = d.sleepTickMs ?? 30_000
@@ -595,6 +602,11 @@ export class Bridge {
     if (linesEvery > 0 && this.on('a2aGateway')) {
       this.a2aLinesTimer = setInterval(() => { void this.flushA2ALines() }, linesEvery)
       this.a2aLinesTimer.unref()
+    }
+    const laptopEvery = d.laptopTickMs ?? 60_000
+    if (laptopEvery > 0) {
+      this.laptopTimer = setInterval(() => { void this.laptopTick() }, laptopEvery)
+      this.laptopTimer.unref()
     }
     const a2aEvery = d.a2aPollMs ?? 10_000
     if (a2aEvery > 0 && this.on('agents')) {
@@ -628,6 +640,8 @@ export class Bridge {
     if (!this.a2aLines.pending() || this.status !== 'connected' || this.previewFresh()) return []
     const sent: string[] = []
     for (const l of this.a2aLines.due()) {
+      // laptop asks stay on this Mac unless he opened a window (his rule, 16 Dec 2026)
+      if (!this.laptop.isOpen()) { this.laptop.hold(l.text.replace(/^🤖\s*/, '')); continue }
       // a send that fails goes back to the front of the queue: no line is lost
       try { await this.sendPeerLine(l.text); sent.push(l.text) } catch (e) { this.a2aLines.putBack(l.agent, l.text); log('a2a_notice_failed', { error: String((e as Error).message).slice(0, 200) }) }
     }
@@ -838,9 +852,73 @@ export class Bridge {
     const list = this.agents()
     const quiet = list.filter(a => a.kind === 'codex' && (this.codexWaits.some(w => w.key === a.key) || Date.now() - (this.codexDoneAt.get(a.key) ?? 0) < 60_000)).map(a => `✅ ${a.name} is done`)
     try { lines = this.agentWatcher.tick(list, Date.now()).filter(l => !quiet.some(q => l.startsWith(q))) } catch (e) { log('agents_failed', { error: String((e as Error).message).slice(0, 200) }) }
-    if (!lines.length || this.status !== 'connected') return lines
-    try { await this.sendSelf(lines.join('\n'), undefined, 'msg', true, 'notice') } catch (e) { log('agent_ping_failed', { error: String((e as Error).message).slice(0, 200) }) }
-    return lines
+    if (!lines.length) return lines
+    // laptop asks stay on this Mac unless he opened a window; a "done" that answers what he passed an agent from
+    // WhatsApp always reaches him (his rule, 16 Dec 2026)
+    const go = this.laptop.isOpen() ? lines : lines.filter(l => this.agentWatcher.answered.has(l))
+    for (const l of lines) if (!go.includes(l)) this.laptop.hold(l)
+    if (!go.length || this.status !== 'connected') return go
+    try { await this.sendSelf(go.join('\n'), undefined, 'msg', true, 'notice') } catch (e) { log('agent_ping_failed', { error: String((e as Error).message).slice(0, 200) }) }
+    return go
+  }
+
+  /**
+   * Laptop asks: with a window open, what was held goes out (one message); with it closed, the one ask at most every
+   * 3 hours while something is held. Never while a message waits for his yes as the last thing he got.
+   */
+  async laptopTick(): Promise<string | null> {
+    if (this.status !== 'connected' || this.previewFresh()) return null
+    if (this.laptop.isOpen()) return this.sendHeldLaptop()
+    const ask = this.laptop.dueAsk()
+    if (!ask) return null
+    // never on top of a question the session left him, nor while he is mid-conversation: his "yes" there is not for this
+    const hisLast = Number(this.store.getMeta('his_last_at') ?? 0) || 0
+    if ((Number(this.store.getMeta('asked_at') ?? 0) || 0) > hisLast || this.now() - hisLast < 10 * 60_000 || this.sinceLastSelf() < 2 * 60_000) return null
+    try {
+      await this.sendSelf(ask, undefined, LAPTOP_TAG, true, 'notice')
+      this.laptop.asked()
+      log('laptop_ask', { held: this.laptop.count() })
+      return ask
+    } catch (e) { log('laptop_ask_failed', { error: String((e as Error).message).slice(0, 200) }); return null }
+  }
+
+  private async sendHeldLaptop(): Promise<string | null> {
+    const p = this.laptop.peek()
+    if (!p) return null
+    // removed only once sent: a failed send keeps every line where it was
+    try { await this.sendSelf(p.text, undefined, 'msg', true, 'notice'); this.laptop.done(p.n, p.dropped); return p.text } catch (e) { log('laptop_send_failed', { error: String((e as Error).message).slice(0, 200) }); return null }
+  }
+
+  /** His window, from his words, the ask's answer or the session's laptop_asks tool: one line back to him. */
+  async laptopWindow(w: { do: 'open'; ms: number } | { do: 'close' } | { do: 'no' }): Promise<string> {
+    if (w.do === 'close') {
+      this.laptop.close()
+      log('laptop_window', { open: false })
+      return closedText(this.laptop.count())
+    }
+    if (w.do === 'no') { this.laptop.asked(); log('laptop_window', { open: false, answer: 'no' }); return notNowText() }
+    const until = this.laptop.open(w.ms)
+    log('laptop_window', { open: true, hours: Math.round(w.ms / 360_000) / 10 })
+    const sent = this.status === 'connected' ? await this.sendHeldLaptop() : null
+    return openText(until, this.now(), !!sent)
+  }
+
+  /**
+   * "I'm on my phone", "send me laptop updates for 2 days", "stop sending laptop updates", and his first message
+   * after the bridge's ask when it is a plain yes/no (only while the ask is the last thing he got, nothing waits for
+   * his yes, and it is not a quote-reply to something else).
+   */
+  private async onLaptopWords(ev: InboundEvent, text: string, prevAt: number): Promise<boolean> {
+    const quoted = !!ev.extracted.quoted
+    let w: { do: 'open'; ms: number } | { do: 'close' } | { do: 'no' } | null = quoted ? null : laptopWords(text, this.now())
+    if (!w) {
+      const askedAt = this.laptop.s.lastAsked ?? 0
+      if (!askedAt || !(prevAt < askedAt) || this.now() - askedAt > ASK_ANSWER_MS || this.store.getMeta('last_self_tag') !== LAPTOP_TAG || quoted || waitingChecks(this.store).length) return false
+      w = askAnswer(text, this.now())
+      if (!w) return false
+    }
+    await this.sendSelf(await this.laptopWindow(w), undefined, 'msg', true, 'notice')
+    return this.consume(ev, 'laptop')
   }
 
   /** His one switch, from the chat ("turn off the brief") or from the session's set_feature tool. */
@@ -1660,6 +1738,11 @@ export class Bridge {
     })
   }
 
+  private laptopStatus(): string {
+    const u = this.laptop.until(), n = this.laptop.count()
+    return `${u ? `Laptop updates come to WhatsApp until ${new Date(u).toISOString()}.` : 'Laptop updates stay off WhatsApp (the default).'} ${n} held on this Mac.`
+  }
+
   /** Parts that are on but can't work on this Mac (email on a token sign-in, Vault where it can't run), with their line. */
   private blocked(s: KitSettings): Blocked {
     try {
@@ -1699,6 +1782,8 @@ export class Bridge {
     if (this.d.browser && await this.onBrowserWords(ev, text, prevAt)) return true
     // Saved passwords: "install vault", his answer to the one-time ask about Vault
     if (this.d.vault && await this.onVaultWords(ev, text, prevAt, raw)) return true
+    // laptop asks: "I'm on my phone", "send me laptop updates for 2 days", "stop sending laptop updates", his answer to the ask
+    if (await this.onLaptopWords(ev, text, prevAt)) return true
     // keep this Mac awake while it is plugged in (no password; the bridge holds it), or let it sleep again
     const aw = awakeWords(text)
     if (aw) {
@@ -2334,9 +2419,10 @@ export class Bridge {
     }
     const spoke = () => this.thinkerSpokeAt >= b.wallAt || (queueState(this.store.db, null).lastReplyAt ?? 0) >= b.wallAt
     const quiet = b.unsent || this.previewIsLast()
+    const pointsBack = b.pieces.some(p => p.quoted) // the talker never sees what he quoted
     // A greeting, a thanks: the talker answers and the thinker gets no turn for it. Never when the
     // thinker just asked him something ("ok" / "yes" is then an answer), and only if he was really told.
-    if (waiting && out?.route === 'chat' && out.say && !quiet && !this.assistantAsked && await this.sayTalk(out.say)) {
+    if (waiting && out?.route === 'chat' && out.say && !quiet && !pointsBack && !this.assistantAsked && await this.sayTalk(out.say)) {
       this.store.closeHeld(id, 'consumed')
       this.addNote(`he sent "${textOf(b.pieces[0]).slice(0, 200)}"; the quick talker replied: "${out.say}". No reply needed.`)
       this.freeWait.delete(id); this.routing.delete(id)
@@ -2347,6 +2433,7 @@ export class Bridge {
     await this.pump() // to the thinker first, then the line
     if (quiet || this.spell) return // while Claude refuses, she got the "still" line instead of an "on it"
     if (!out) { this.armSlowLine(b.wallAt, ON_IT_LINE); return } // talker down: the fixed line, only if the thinker is still silent later
+    if (pointsBack && out.route === 'chat') { this.armSlowLine(b.wallAt, ON_IT_LINE); return } // its line was meant as the whole reply
     if (out.route !== 'new' && out.route !== 'steer') return
     // One "on it" per stretch: a second ask a moment later does not get another.
     if (spoke() || Date.now() - this.lastTalkAt < this.t.talkGapMs) return
@@ -2360,9 +2447,9 @@ export class Bridge {
     let route: Route = out?.route ?? 'new'
     let say = out?.say ?? ''
     const answered = !!say // the talker's own words; the fixed line below is not an answer to "done?"
-    // One verdict can't be trusted to cover every message of a burst ("done?" + "also add September"):
-    // only a single message is ever answered by the talker alone.
-    if ((route === 'status' || route === 'duplicate') && b.pieces.length > 1) route = 'new'
+    // One verdict can't be trusted to cover every message of a burst ("done?" + "also add September"),
+    // nor a reply to a message it never saw: only a single, unquoted message is ever answered by the talker alone.
+    if ((route === 'status' || route === 'duplicate') && (b.pieces.length > 1 || b.pieces.some(p => p.quoted))) route = 'new'
     // If the turn ended while the talker was thinking, the thinker answers in a moment: stay quiet.
     // If the thinker can't be seen at all (start-up, a stuck screen), claim nothing about what it is doing.
     const turn = await this.turnNow()
@@ -4809,6 +4896,19 @@ export class Bridge {
         }
         return json(res, 200, { events: this.store.inboxAfter(after), status: this.status })
       }
+      case 'GET /laptop':
+        return json(res, 200, { text: this.laptopStatus() })
+      case 'POST /laptop': {
+        // The session's laptop_asks tool, for his words the bridge did not catch. Opening needs his own recent message.
+        const action = String(body.action ?? '')
+        if (action === 'status') return json(res, 200, { text: this.laptopStatus() })
+        if (action !== 'open' && action !== 'close') throw new BridgeError(400, 'action: open, close or status')
+        if (action === 'open' && !this.recentRaw.has(String(body.message_id ?? ''))) throw new BridgeError(403, 'give message_id: the message of his that asks for it (only his own words open it)')
+        const hours = Number(body.hours)
+        const said = await this.laptopWindow(action === 'close' ? { do: 'close' } : { do: 'open', ms: Number.isFinite(hours) && hours > 0 ? hours * 3600_000 : 3 * 3600_000 })
+        await this.sendSelf(said, undefined, 'msg', true, 'notice')
+        return json(res, 200, { text: `Done; the bridge told him: "${said}" Do not repeat it.` })
+      }
       case 'GET /settings':
         return json(res, 200, { text: this.settingsNow(), features: Object.fromEntries(FEATURE_NAMES.map(f => [f, this.on(f)])) })
       case 'POST /settings': {
@@ -5124,6 +5224,7 @@ export class Bridge {
     if (this.sleepTimer) clearInterval(this.sleepTimer)
     if (this.a2aTimer) clearInterval(this.a2aTimer)
     if (this.a2aLinesTimer) clearInterval(this.a2aLinesTimer)
+    if (this.laptopTimer) clearInterval(this.laptopTimer)
     if (this.allOnTimer) clearTimeout(this.allOnTimer)
     if (this.vaultAtMacTimer) clearInterval(this.vaultAtMacTimer)
     if (this.emailReportTimer) clearTimeout(this.emailReportTimer)

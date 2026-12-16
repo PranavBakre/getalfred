@@ -470,6 +470,8 @@ export class AgentWatcher {
   /** agents he just sent a message (typed into their terminal): the next time each is done is said, however short */
   private asked = new Map<string, number>()
   private seeded = false
+  /** the lines of the last tick that answer a message he passed an agent from WhatsApp (they always reach him) */
+  answered = new Set<string>()
   private o: { minBusyMs?: number }
   constructor(o: { minBusyMs?: number } = {}) { this.o = o }
   /** He just passed this agent a message: say when it is done with it, even if that takes under 2 minutes. */
@@ -477,6 +479,7 @@ export class AgentWatcher {
   tick(list: Agent[], now = Date.now()): string[] {
     const min = this.o.minBusyMs ?? 2 * 60_000
     const out: string[] = []
+    this.answered = new Set()
     const next = new Map(list.map(a => [a.key, a]))
     for (const [k, at] of this.asked) if (now - at > 3600_000) this.asked.delete(k)
     if (this.seeded) {
@@ -493,9 +496,9 @@ export class AgentWatcher {
             out.push(`✋ ${label} is waiting for you${a.waitingFor ? `: ${oneLine(a.waitingFor, 40)}` : ''}.`)
           }
           // a turn that began after his message is the one that answers it
-          else if (was?.state === 'working' && a.state === 'idle' && (now - was.since >= min || (asked !== undefined && was.since >= asked - 1000))) { out.push(done); this.asked.delete(a.key) }
+          else if (was?.state === 'working' && a.state === 'idle' && (now - was.since >= min || (asked !== undefined && was.since >= asked - 1000))) { out.push(done); if (asked !== undefined && was.since >= asked - 1000) this.answered.add(done); this.asked.delete(a.key) }
           // a short answer to his message that came and went between two looks
-          else if (asked !== undefined && was?.state === 'idle' && a.state === 'idle' && a.since > asked && a.since > was.since) { out.push(done); this.asked.delete(a.key) }
+          else if (asked !== undefined && was?.state === 'idle' && a.state === 'idle' && a.since > asked && a.since > was.since) { out.push(done); this.answered.add(done); this.asked.delete(a.key) }
         } else {
           if ((a.approvals ?? 0) > (was?.approvals ?? 0) && a.state === 'waiting') out.push(`✋ ${label} is waiting for your OK.`)
           else if ((a.turnsDone ?? 0) > (was?.turnsDone ?? 0) && a.state === 'idle' && a.turnStartedAt && a.since - a.turnStartedAt >= min) {

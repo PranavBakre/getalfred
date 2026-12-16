@@ -1,0 +1,193 @@
+// Laptop asks stay off WhatsApp (16 Dec 2026). The owner's words: "you should not ping me here about my laptop asks
+// unless i say i am on my phone and tell me, and every 3 hours ask me should i continue sending or no? and i can also
+// say yea send me for the next 2 days etc." and "This should be default Alfred behavior for everyone".
+//
+// A laptop ask = a line about the agents on this Mac that the person did not ask for from WhatsApp: "✋ X is waiting
+// for you", "✅ X is done" (agent pings), and what agents say to them over A2A. They are at their Mac most of the
+// time, where those agents already show it, so by default the bridge HOLDS these lines here instead of sending them.
+//
+//   - They open a window from their own chat: "I'm on my phone" (3 hours), "send me laptop updates for 2 days", or a
+//     yes to the bridge's ask. While it is open, held lines go out at once (grouped) and new ones go as before.
+//   - "Stop sending laptop updates" / "I'm back at my Mac" closes it.
+//   - Every 3 hours at most, and only while something is held, the bridge asks once: send them here?
+//
+// Not laptop asks (they always go): an answer to something they asked from WhatsApp (an agent they told something,
+// a Codex reply), a message they put up for their own yes, a send result, and `message --me` (asked for in a chat).
+
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+export const LAPTOP_FILE = 'laptop-asks.json'
+/** The bridge tags its ask with this: a plain yes or no counts only while the ask is the last thing they got. */
+export const LAPTOP_TAG = 'laptop-ask'
+export const ASK_EVERY_MS = 3 * 3600_000
+/** "I'm on my phone" with no time */
+export const DEFAULT_WINDOW_MS = 3 * 3600_000
+export const MAX_WINDOW_MS = 14 * 24 * 3600_000
+/** A line is held at least this long before the first ask (they may well be at the Mac and see it there). */
+export const FIRST_ASK_AFTER_MS = 15 * 60_000
+/** At most this many lines are kept; past it they only count. */
+export const MAX_HELD = 40
+
+export type Held = { at: number; text: string }
+/** askedCount: how many were held at the last ask (a "no" keeps them; the next ask needs more to have come) */
+export type LaptopState = { until: number | null; lastAsked: number | null; askedCount: number; held: Held[]; dropped: number }
+
+export class LaptopAsks {
+  private file: string | null
+  private now: () => number
+  s: LaptopState = { until: null, lastAsked: null, askedCount: 0, held: [], dropped: 0 }
+  constructor(stateDir: string | null, now: () => number = Date.now) {
+    this.now = now
+    this.file = stateDir ? join(stateDir, LAPTOP_FILE) : null
+    try {
+      if (this.file && existsSync(this.file)) {
+        const j = JSON.parse(readFileSync(this.file, 'utf8'))
+        this.s = {
+          until: typeof j.until === 'number' ? j.until : null,
+          lastAsked: typeof j.lastAsked === 'number' ? j.lastAsked : null,
+          askedCount: Number(j.askedCount) || 0,
+          held: Array.isArray(j.held) ? j.held.filter((h: any) => h && typeof h.text === 'string').map((h: any) => ({ at: Number(h.at) || 0, text: h.text })) : [],
+          dropped: Number(j.dropped) || 0,
+        }
+      }
+    } catch { /* unreadable: start closed and empty */ }
+  }
+
+  private save(): void {
+    if (!this.file) return
+    try {
+      writeFileSync(this.file + '.tmp', JSON.stringify(this.s) + '\n', { mode: 0o600 })
+      renameSync(this.file + '.tmp', this.file)
+    } catch { /* next save */ }
+  }
+
+  isOpen(): boolean { return this.s.until != null && this.s.until > this.now() }
+  until(): number | null { return this.isOpen() ? this.s.until : null }
+  count(): number { return this.s.held.length + this.s.dropped }
+
+  /** Open (or move) the window: from now, for ms (capped at 14 days). Returns its end. */
+  open(ms: number): number {
+    const end = this.now() + Math.max(60_000, Math.min(ms, MAX_WINDOW_MS))
+    this.s.until = end
+    this.save()
+    return end
+  }
+
+  close(): void { this.s.until = null; this.save() }
+
+  hold(text: string): void {
+    if (this.s.held.length >= MAX_HELD) this.s.dropped++
+    else this.s.held.push({ at: this.now(), text })
+    this.save()
+  }
+
+  /** Everything held, as one message (or null). Nothing is removed until done(n) says it went. */
+  peek(): { text: string; n: number; dropped: number } | null {
+    if (!this.count()) return null
+    const lines = this.s.held.map(h => `• ${h.text}`)
+    const more = this.s.dropped
+    return { text: [`🖥️ From your laptop while you were away:`, ...lines, ...(more ? [`…and ${more} more.`] : [])].join('\n'), n: this.s.held.length, dropped: more }
+  }
+
+  /** The first n held lines (and the uncounted ones) went: remove them; what came meanwhile stays. */
+  done(n: number, dropped: number): void {
+    this.s.held = this.s.held.slice(n)
+    this.s.dropped = Math.max(0, this.s.dropped - dropped)
+    this.s.askedCount = 0
+    this.save()
+  }
+
+  /**
+   * The ask's words if it is due now: window closed, something held long enough, none asked in the last 3 hours, and
+   * more held than at the last ask (after a "no", only new ones bring it back).
+   */
+  dueAsk(): string | null {
+    if (this.isOpen() || !this.s.held.length || this.count() <= this.s.askedCount) return null
+    const now = this.now()
+    if (now - this.s.held[0]!.at < FIRST_ASK_AFTER_MS) return null
+    if (this.s.lastAsked != null && now - this.s.lastAsked < ASK_EVERY_MS) return null
+    return askText(this.count())
+  }
+
+  asked(): void { this.s.lastAsked = this.now(); this.s.askedCount = this.count(); this.save() }
+}
+
+export const askText = (n: number) =>
+  `🖥️ ${n === 1 ? '1 update' : `${n} updates`} from the agents on your laptop ${n === 1 ? 'is' : 'are'} waiting. I keep these off WhatsApp while you're at your Mac. Send ${n === 1 ? 'it' : 'them'} here? Say yes, or "send me laptop updates for 2 days".`
+export const notNowText = () => `Okay, they stay on your Mac. I'll ask again in 3 hours if more come in.`
+export const closedText = (n: number) =>
+  `Okay, laptop updates stay off WhatsApp again.${n ? ` ${n} waiting on your Mac.` : ''} Say "I'm on my phone" when you want them here.`
+
+/** "5 pm", "in 2 days" etc. said back to them */
+export function openText(until: number, now: number, sent: boolean): string {
+  return `Okay, laptop updates come here until ${sayUntil(until, now)}.${sent ? '' : ' Nothing is waiting right now.'} Say "stop sending laptop updates" to end it sooner.`
+}
+
+export function sayUntil(ms: number, now: number): string {
+  const d = new Date(ms)
+  const t = d.toLocaleTimeString('en-GB', { hour: 'numeric', minute: '2-digit', hour12: true }).replace(':00', '').replace(/\s/g, ' ')
+  const sameDay = new Date(now).toDateString() === d.toDateString()
+  if (sameDay) return t
+  const tomorrow = new Date(now + 86_400_000).toDateString() === d.toDateString()
+  if (tomorrow) return `tomorrow ${t}`
+  return `${d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}, ${t}`
+}
+
+const NUM: Record<string, number> = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twelve: 12, couple: 2, few: 3 }
+const UNIT: [RegExp, number][] = [[/^(m|min|mins|minute|minutes)$/, 60_000], [/^(h|hr|hrs|hour|hours)$/, 3600_000], [/^(d|day|days)$/, 86_400_000], [/^(w|wk|wks|week|weeks)$/, 7 * 86_400_000]]
+
+/** "for the next 2 days", "for 3 hours", "for a week", "for half an hour" -> ms; "today" -> till midnight. */
+export function durationIn(text: string, now: number): number | null {
+  const t = text.toLowerCase()
+  if (/\bhalf an? hour\b/.test(t)) return 30 * 60_000
+  const m = t.match(/\b(?:for|next|in)\s+(?:the\s+)?(?:next\s+)?(?:a\s+)?(\d+(?:\.\d+)?|an?|one|two|three|four|five|six|seven|eight|nine|ten|twelve|couple(?:\s+of)?|few)\s*([a-z]+)\b/)
+  if (m) {
+    const n = /^\d/.test(m[1]!) ? Number(m[1]) : NUM[m[1]!.replace(/\s+of$/, '')] ?? null
+    const unit = UNIT.find(([re]) => re.test(m[2]!))?.[1]
+    if (n != null && unit) return n * unit
+  }
+  if (/\b(for )?(the rest of )?(today|the day|tonight)\b/.test(t)) {
+    const d = new Date(now); d.setHours(23, 59, 0, 0)
+    return Math.max(60_000, d.getTime() - now)
+  }
+  if (/\b(till|until) tomorrow\b/.test(t)) {
+    const d = new Date(now + 86_400_000); d.setHours(9, 0, 0, 0)
+    return d.getTime() - now
+  }
+  return null
+}
+
+const ABOUT = String.raw`(?:laptop|mac|computer|agent)\s+(?:asks?|updates?|pings?|stuff|messages?|notifications?)`
+/** an optional time at the end: "for 2 days", "for the next 5 hours", "till tomorrow", "for today" */
+const WHEN = String.raw`(?:\s+(?:for|next|in)\s+(?:the\s+)?(?:next\s+)?(?:a\s+)?(?:\d+(?:\.\d+)?|an?|one|two|three|four|five|six|seven|eight|nine|ten|twelve|couple(?:\s+of)?|few|half\s+an?)\s*[a-z]+|\s+(?:for\s+)?(?:the\s+rest\s+of\s+)?(?:today|the\s+day|tonight)|\s+(?:till|until)\s+tomorrow)?`
+const END = String.raw`\s*[.!]*$`
+const plain = (text: string) => text.toLowerCase().replace(/[’']/g, "'").replace(/[,]/g, ' ').replace(/\s+/g, ' ').trim()
+
+/**
+ * Their own words about the window, caught by the bridge without a model, only when the message is just that (with
+ * a time at most): "I'm on my phone, can you check …" goes to the session, which has laptop_asks.
+ */
+export function laptopWords(text: string, now: number): { do: 'open'; ms: number } | { do: 'close' } | null {
+  const t = plain(text)
+  if (t.length > 80) return null
+  if (new RegExp(String.raw`^(?:please\s+|pls\s+)?(?:stop|don't|do not|no more|quit|pause)\s+(?:sending|forwarding|pinging\s+me\s+about)?\s*(?:me\s+)?(?:the\s+|my\s+)?${ABOUT}(?:\s+here|\s+on whatsapp)?${END}`).test(t)
+    || new RegExp(String.raw`^(?:ok\s+)?(?:i'?m|i am|im)\s+(?:back\s+)?(?:at|on)\s+(?:my|the)\s+(?:laptop|mac|computer|desk)(?:\s+now)?${END}`).test(t)) return { do: 'close' }
+  const phone = new RegExp(String.raw`^(?:i'?m|i am|im)\s+(?:on|using)\s+(?:my|the)\s+(?:phone|mobile)(?:\s+now)?${WHEN}${END}`).test(t)
+  const send = new RegExp(String.raw`^(?:please\s+|pls\s+)?(?:send|forward|give)\s+(?:me\s+)?(?:the\s+|my\s+)?${ABOUT}(?:\s+here|\s+on whatsapp)?${WHEN}${END}`).test(t)
+  if (phone || send) return { do: 'open', ms: durationIn(t, now) ?? DEFAULT_WINDOW_MS }
+  return null
+}
+
+/**
+ * Right after the ask, the whole message as the answer: "yes", "yea send me for the next 2 days", "send them" ->
+ * open; "no", "not now" -> no. Anything longer ("ok what's on my calendar") is not an answer: it goes to the session.
+ */
+export function askAnswer(text: string, now: number): { do: 'open'; ms: number } | { do: 'no' } | null {
+  const t = plain(text)
+  if (t.length > 60) return null
+  if (/^(no|nope|nah|not now|not yet|later|no thanks|keep them there|leave them|don't)[.!]*$/.test(t)) return { do: 'no' }
+  const yes = new RegExp(String.raw`^(?:(?:yes|yeah|yea|ya|yep|yup|ok|okay|sure|go|go ahead|y|👍)(?:\s+please|\s+pls)?(?:\s+(?:send|forward)(?:\s+(?:me|them|it|those))?(?:\s+(?:here|them))?)?|(?:send|forward)(?:\s+(?:me|them|it|those))?(?:\s+(?:here|them))?)${WHEN}${END}`)
+  if (yes.test(t)) return { do: 'open', ms: durationIn(t, now) ?? DEFAULT_WINDOW_MS }
+  return null
+}

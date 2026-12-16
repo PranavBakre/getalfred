@@ -99,7 +99,7 @@ export const TOOL_FEATURE: Record<string, Feature> = {
   list_chats: 'history', read_chat: 'history', search_messages: 'history', get_media: 'history', waiting_on_me: 'history',
   send_check: 'sendChecks', send_check_again: 'sendChecks', send_check_drop: 'sendChecks', send_check_status: 'sendChecks', group_invite_link: 'sendChecks',
   remind: 'reminders', reminders: 'reminders', cancel_reminder: 'reminders',
-  agents: 'agents', tell_agent: 'agents', connect_agent: 'agents', disconnect_agent: 'agents',
+  agents: 'agents', tell_agent: 'agents', connect_agent: 'agents', disconnect_agent: 'agents', laptop_asks: 'agents',
   tidy_chats: 'tidy',
   talk_for_me_reply: 'talkForMe', talk_for_me_status: 'talkForMe',
   addon_ready: 'addons', my_features: 'addons',
@@ -383,6 +383,11 @@ export const TOOLS = [
     inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
   },
   {
+    name: 'laptop_asks',
+    description: 'Laptop updates (pings from his agents on this Mac and what they say to him over A2A) stay off WhatsApp by default; the bridge holds them and asks him at most every 3 hours. Use this when HIS message, in words the bridge did not catch, asks to get them here ("I\'m out, send me the agent stuff till tonight": open, hours = how long, 3 if he gave no time, up to 336), to stop ("I\'m back at my desk": close), or what is set (status). message_id = his message that asks it (needed to open). Never open it on anything but his own words. The bridge tells him the result itself; do not repeat it.',
+    inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['open', 'close', 'status'] }, hours: { type: 'number' }, message_id: { type: 'string' } }, required: ['action'] },
+  },
+  {
     name: 'talk_for_me_reply',
     description: 'Talk for me only: your reply to the person of the window that is on, to what they just wrote. It goes to them exactly as written (no prefix), and the bridge shows him "Said to NAME: ..." right after. One reply per message (or burst) of theirs; refused when they have not written since your last reply, when the window has ended, at its cap, or when it carries a code, a long number, an amount of money or an email address. text: short, in HIS voice (read the chat first). note_for_owner (optional): one line for him under the "Said to" line, e.g. what they asked that you left for him.',
     inputSchema: { type: 'object', properties: { text: { type: 'string' }, note_for_owner: { type: 'string' } }, required: ['text'] },
@@ -528,6 +533,8 @@ export async function callTool(b: BridgeClient, name: string, a: any, s: KitSett
       return (await b.post('/reminders', { action: 'cancel', id: a.id, draft: a.send_check ?? a.draft })).text
     case 'settings':
       return (await b.get('/settings')).text
+    case 'laptop_asks':
+      return (await b.post('/laptop', { action: a.action, hours: a.hours, message_id: a.message_id })).text
     case 'set_feature':
       return (await b.post('/settings', { feature: a.feature, on: a.on === true })).text
     case 'browser_sign_in':
