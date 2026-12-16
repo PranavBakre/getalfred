@@ -243,7 +243,7 @@ export function socketCall(path: string, req: Record<string, unknown>, timeoutMs
 export class VaultRefused extends Error {}
 /** Said plainly, with the why (FR-18). */
 export const MAIL_REFUSAL = (host: string) => `${host} is a mail or Google sign-in page. Alfred never uses those through Vault: his mail goes only through Claude's Gmail connector, after his yes to the exact email.`
-export const moneyRefusal = (host: string) => `${host} is a banking or payment site. Alfred never signs in to banks or payment sites, because they move money: he signs in there himself.`
+export const moneyRefusal = (host: string) => `${host} is a banking or payment site. Alfred stays off banks and payment sites (his rule "Stay off bank and payment sites", on unless he switches it off): he signs in there himself, or types 'turn off stay off bank and payment sites'.`
 
 const STR = (v: unknown, max: number) => (v == null ? undefined : String(v).slice(0, max))
 
@@ -251,7 +251,7 @@ const STR = (v: unknown, max: number) => (v == null ? undefined : String(v).slic
  * The session's `vault` tool: checks, then one command to Vault. Banking and payment sites are refused here; the
  * owner's commands don't exist here. Returns Vault's answer, and the line for the log (never typed text).
  */
-export async function useVault(v: VaultControl, args: Record<string, unknown>): Promise<{ reply: VaultReply; log: Record<string, unknown> }> {
+export async function useVault(v: VaultControl, args: Record<string, unknown>, o: { allowMoney?: boolean } = {}): Promise<{ reply: VaultReply; log: Record<string, unknown> }> {
   const cmd = String(args.cmd ?? '') as AgentCommand
   if (!AGENT_COMMANDS.includes(cmd)) throw new VaultRefused(`no vault command "${cmd.slice(0, 20)}". Commands: ${AGENT_COMMANDS.join(', ')}. Saving, importing or removing a login is his, in Terminal (vault add / vault import / vault remove).`)
   const req: { cmd: AgentCommand } & Record<string, string> = { cmd }
@@ -264,7 +264,7 @@ export async function useVault(v: VaultControl, args: Record<string, unknown>): 
   if (cmd === 'open' || cmd === 'goto') {
     site = siteOf(args.url)
     if (!site) throw new VaultRefused('url: an https:// page')
-    if (isMoneySite(site.host)) throw new VaultRefused(moneyRefusal(site.host))
+    if (!o.allowMoney && isMoneySite(site.host)) throw new VaultRefused(moneyRefusal(site.host))
     if (isMailSite(site.host)) throw new VaultRefused(MAIL_REFUSAL(site.host))
     req.url = String(args.url)
   }
@@ -277,7 +277,7 @@ export async function useVault(v: VaultControl, args: Record<string, unknown>): 
     if (!here) throw new VaultRefused('no such tab (vault tabs lists them)')
     // fail closed: a sign-in only on an https page Alfred can read, never a bank or a mail site
     if (!site) throw new VaultRefused('sign-ins happen only on an https page: this tab is not on one (see it first)')
-    if (isMoneySite(site.host)) throw new VaultRefused(moneyRefusal(site.host))
+    if (!o.allowMoney && isMoneySite(site.host)) throw new VaultRefused(moneyRefusal(site.host))
     if (isMailSite(site.host)) throw new VaultRefused(MAIL_REFUSAL(site.host))
   }
   const reply = await v.send(req)

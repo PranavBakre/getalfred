@@ -7,17 +7,37 @@
 // - shown: what the session has put on his screen lately (replies and send checks), so a yes can be
 //   tied to words he really saw
 
+import { type ColdSend, personSends } from './spam.ts'
 import { DatabaseSync } from 'node:sqlite'
 
 type MsgKey = { remoteJid: string; id: string; fromMe: boolean; participant?: string }
 /** a file as he saw it in the send check: it goes only if it is still the same file (size and time) when he says yes */
 export type FileInfo = { path: string; name: string; size: number; mtimeMs: number
   /** where he knows it from (~/Documents/Trips), shown in the check; `path` is the bridge's own copy made when he was shown it */
-  from?: string }
+  from?: string
+  /** SHA-256 of that copy, taken when the check was made: on his yes those exact bytes go (absent on checks made before 0.10.0) */
+  sha256?: string
+  /** how it goes (src/lib/wa-files.ts FileKind): a photo, video, GIF, video note, audio, voice note, sticker or document */
+  kind?: string
+  mimetype?: string
+  /** a view-once photo, video or voice note */
+  viewOnce?: true }
 export type DraftItem =
   | { kind: 'text'; to: string; chatRef: string; jid: string; name: string; isGroup: boolean; messages: string[]
       /** the first bubble quote-replies this message of that chat */
-      quote?: { ref: string; key: MsgKey; text: string; fromName: string } }
+      quote?: { ref: string; key: MsgKey; text: string; fromName: string }
+      /** people mentioned (written @Name in a bubble), resolved when the check was made */
+      mentions?: { name: string; jid: string }[]
+      /** a group message that mentions everyone (@all) */
+      mentionAll?: true }
+  /**
+   * Anything else WhatsApp does (16 Dec 2026, ported from the owner's own assistant: "everything that I can do on
+   * WhatsApp"): one action of src/lib/wa-actions.ts, checked and worded when the check was made. `line` is exactly what
+   * he says yes to; `data` is exactly what is done. `reach`: the people it reaches (chat refs and what they get), for the
+   * cold bulk-message guard (src/lib/spam.ts); `self`: it touches only his own WhatsApp (nobody else is told).
+   */
+  | { kind: 'action'; action: string; to: string; chatRef: string; jid: string; name: string; isGroup: boolean
+      data: Record<string, unknown>; line: string; reach?: { chatRef: string; words: string }[]; self?: true }
   | { kind: 'file'; to: string; chatRef: string; jid: string; name: string; isGroup: boolean; file: FileInfo; caption?: string }
   | { kind: 'forward'; to: string; chatRef: string; jid: string; name: string; isGroup: boolean
       /** the message forwarded: from which chat, its words (a text message) or its file (a photo, a document) */
@@ -268,6 +288,12 @@ export class Store {
   /** What his message `msgId` approved and is going or gone in full (sending, sent, or waiting for its time; not one that failed in part or whole). */
   approvedBy(msgId: string): Draft[] {
     return (this.db.prepare("SELECT * FROM drafts WHERE approved_by_msg_id=? AND status IN ('sent','sending','scheduled')").all(msgId) as any[]).map(rowToDraft)
+  }
+  /** Everything sent, going or set to go to one person's own chat since `since` (the cold-message limits, src/lib/spam.ts). */
+  personSendsSince(since: number): ColdSend[] {
+    // waiting for his yes too: four checks with the same cold words, then "send all", must count as four (fresh review)
+    const rows = this.db.prepare("SELECT items FROM drafts WHERE status IN ('pending','sent','sending','scheduled','partial') AND created_at>=?").all(since) as any[]
+    return rows.flatMap(r => { try { return personSends(JSON.parse(r.items) as DraftItem[]) } catch { return [] } })
   }
   /** Did exactly these bubbles already go (or are they set to go) to this chat since `since`? */
   alreadyGoing(chatRef: string, messages: string[], since: number): boolean {

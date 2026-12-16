@@ -22,6 +22,8 @@ import { type Pick, type Strength, type Verdict, type When, classify, leadingYes
 import { sayWhen } from './reminders.ts'
 import { type ResolvedChat, SELF_ALIASES } from './history.ts'
 import type { Draft, DraftItem, FileInfo, ManageAction, Store } from './store.ts'
+import { ActionError, type Prepared as ActionPrepared, buildAction } from './wa-actions.ts'
+import { KIND_WORD, MAX_FILES, kindOf, sizeWords } from './wa-files.ts'
 
 /** A send check nobody answered is let go after this long (measured from when it was last shown). */
 export const WAIT_MS = 6 * 3600_000
@@ -61,8 +63,25 @@ export type DraftRequestItem = {
   /** a file on this Mac (its full path), with an optional caption */
   file?: string
   caption?: string
-  /** forward this message (m-ref, from any chat) to `to` */
-  forward?: string
+  /** with file: how it goes (document | sticker | voice | gif | video_note; left out = from the file), and view once */
+  as?: string
+  view_once?: boolean
+  /**
+   * Several files for this person (16 Dec 2026): full paths, or {path, caption, as, view_once}. They go after the item's
+   * messages, each as an item of its own (expandItems), in the order given.
+   */
+  files?: (string | { path: string; caption?: string; as?: string; view_once?: boolean })[]
+  /** forward this message (m-ref, from any chat) to `to`; several: a list, each forwarded after the messages and files */
+  forward?: string | string[]
+  /** people mentioned in the messages: their exact chat names, each written as @Name in a bubble */
+  mentions?: string[]
+  /** a group message that mentions everyone (@all) */
+  mention_all?: boolean
+  /** anything else WhatsApp does (src/lib/wa-actions.ts): the action's name; its own fields sit beside it */
+  action?: string
+  /** filled in by the bridge for an action (a file, a link, a community, a channel, refs); never from the session */
+  prepared?: ActionPrepared
+  [field: string]: unknown
   /** group intro: make a new group with these people (exact chat names or c-refs of one-to-one chats); `messages` (optional) go into it */
   group?: { name: string; members: string[]; /** he said a new group, though one with them exists */ new_anyway?: boolean }
   /**
@@ -94,6 +113,44 @@ export type Prepared = {
   groupIds?: Map<string, string[]>
   /** changes to a group that exists (group admin): only from his own WhatsApp, where he reads the check and says yes */
   manage?: boolean
+  /** WhatsApp actions (src/lib/wa-actions.ts): only from his own WhatsApp too, where he sees the check and says yes */
+  actions?: boolean
+  /** when the check is made (an event's time, a message's age) */
+  now?: number
+}
+
+/** The key a file is looked up by: the same path may go as a photo to one person and as a document to another. */
+export const fileKey = (path: unknown, as?: unknown, viewOnce?: unknown) => `${String(path ?? '')}\u0000${as == null ? '' : String(as).trim().toLowerCase()}\u0000${viewOnce === true ? 1 : 0}`
+
+/**
+ * One person, several things (16 Dec 2026): {to, messages, files: [...], forward: [...]} becomes an item per thing, in
+ * the order they go (the words, then each file, then each forward), so every check is still made of Alfred's one-thing
+ * items. An item that already is one thing comes back as it was; an action, a new group or a group change is never split.
+ */
+export function expandItems(req: unknown): DraftRequestItem[] {
+  if (!Array.isArray(req)) return req as DraftRequestItem[]
+  const out: DraftRequestItem[] = []
+  req.forEach((it: any, i: number) => {
+    if (!it || typeof it !== 'object' || it.action != null || it.group != null || isManage(it)) { out.push(it); return }
+    const files = it.files == null ? [] : Array.isArray(it.files) ? it.files : null
+    const fwds = it.forward == null || it.forward === '' ? [] : Array.isArray(it.forward) ? it.forward : [it.forward]
+    if (files === null) throw new DraftError(`item ${i + 1} (${it.to ?? '?'}): files must be a list of full paths, or of {path, caption, as}`)
+    const hasMsgs = Array.isArray(it.messages) && it.messages.length > 0
+    const many = files.length > 0 || fwds.length > 1 || (hasMsgs && (it.file != null || fwds.length > 0)) || (it.file != null && fwds.length > 0)
+    if (!many) { out.push(it.forward != null && Array.isArray(it.forward) ? { ...it, forward: fwds[0] } : it); return }
+    if (it.react || it.read === true) { out.push(it); return } // buildItems says what is wrong with it
+    if (files.length && it.file == null && it.caption != null) throw new DraftError(`item ${i + 1} (${it.to ?? '?'}): a caption goes with its file: files: [{path, caption}]`)
+    const all: any[] = [...(it.file != null ? [{ path: it.file, caption: it.caption, as: it.as, view_once: it.view_once }] : []), ...files]
+    if (all.length + fwds.length > MAX_FILES) throw new DraftError(`item ${i + 1} (${it.to ?? '?'}): at most ${MAX_FILES} files and forwards for one person in one check`)
+    if (hasMsgs) out.push({ to: it.to, messages: it.messages, ...(it.reply_to != null ? { reply_to: it.reply_to } : {}), ...(it.mentions != null ? { mentions: it.mentions } : {}), ...(it.mention_all != null ? { mention_all: it.mention_all } : {}) })
+    else if (it.reply_to != null || it.mentions != null || it.mention_all != null) throw new DraftError(`item ${i + 1} (${it.to ?? '?'}): reply_to and mentions go with messages`)
+    for (const f of all) {
+      const o = typeof f === 'string' ? { path: f } : f && typeof f === 'object' ? f : { path: '' }
+      out.push({ to: it.to, file: String(o.path ?? ''), ...(o.caption != null ? { caption: o.caption } : {}), ...(o.as != null ? { as: o.as } : {}), ...(o.view_once != null ? { view_once: o.view_once } : {}) })
+    }
+    for (const ref of fwds) out.push({ to: it.to, forward: String(ref) })
+  })
+  return out
 }
 
 export type Resolver = {
@@ -113,8 +170,10 @@ export type Resolver = {
 }
 
 export type Sender = {
-  /** returns WhatsApp message id; `quote` = quote-reply that message */
-  sendText(jid: string, text: string, quote?: { key: { remoteJid: string; id: string; fromMe: boolean; participant?: string }; text: string }): Promise<string | null>
+  /** returns WhatsApp message id; `quote` = quote-reply that message; `mentions` written @Name in the words; `mentionAll` = @all */
+  sendText(jid: string, text: string, quote?: { key: { remoteJid: string; id: string; fromMe: boolean; participant?: string }; text: string }, mentions?: { name: string; jid: string }[], mentionAll?: boolean): Promise<string | null>
+  /** an action of src/lib/wa-actions.ts, exactly as approved; `told`: what WhatsApp gave back to show him (a new link) */
+  doAction?(item: ActItem): Promise<{ id?: string | null; told?: string }>
   /** a file as approved; throws if it changed since the check was shown. `forwarded`: shows as forwarded */
   sendFile?(jid: string, file: FileInfo, caption?: string, forwarded?: boolean): Promise<string | null>
   /** a text message forwarded (WhatsApp shows "Forwarded" on it) */
@@ -143,6 +202,7 @@ type FileItem = Extract<DraftItem, { kind: 'file' }>
 type ForwardItem = Extract<DraftItem, { kind: 'forward' }>
 type GroupItem = Extract<DraftItem, { kind: 'group' }>
 export type ManageItem = Extract<DraftItem, { kind: 'manage' }>
+type ActItem = Extract<DraftItem, { kind: 'action' }>
 const MAX_CAPTION_CHARS = 1000
 
 /** A new group has no chat yet: its place in the checks is its name, so a corrected check replaces the waiting one. */
@@ -156,13 +216,23 @@ function cleanMessages(messages: unknown): string[] {
   return msgs
 }
 
-export function buildItems(req: DraftRequestItem[], r: Resolver, pre: Prepared = {}): DraftItem[] {
-  if (!Array.isArray(req) || !req.length) throw new DraftError('Nothing to send')
+export function buildItems(asked: DraftRequestItem[], r: Resolver, pre: Prepared = {}): DraftItem[] {
+  if (!Array.isArray(asked) || !asked.length) throw new DraftError('Nothing to send')
+  const req = expandItems(asked)
   if (req.length > MAX_ITEMS) throw new DraftError(`At most ${MAX_ITEMS} items in one send check`)
   const errors: string[] = []
   const items: DraftItem[] = []
   req.forEach((it, i) => {
     try {
+      if (it?.action != null) {
+        // anything else WhatsApp does (src/lib/wa-actions.ts): checked and worded here, done on his yes
+        if (!pre.actions) throw new DraftError('a WhatsApp action (a poll, a status, his profile, a community...) is put up only from his WhatsApp: tell him in one line to ask for it in Message yourself')
+        try { items.push(buildAction(it as Record<string, any>, r as any, it.prepared ?? {}, pre.now ?? Date.now())) } catch (e) {
+          if (e instanceof ActionError) throw new DraftError(e.message)
+          throw e
+        }
+        return
+      }
       const hasMsgs = Array.isArray(it.messages) && it.messages.length > 0
       if (it.group != null) {
         if (!pre.groups) throw new DraftError('making new groups is switched off on this Mac (he can type "turn on group intro")')
@@ -185,13 +255,16 @@ export function buildItems(req: DraftRequestItem[], r: Resolver, pre: Prepared =
         throw new DraftError('give exactly one of messages, react, read: true, file or forward')
       }
       if (it.reply_to && !hasMsgs) throw new DraftError('reply_to goes with messages (the first one quote-replies it)')
+      if ((it.mentions != null || it.mention_all != null) && !hasMsgs) throw new DraftError('mentions go with messages (each written as @Name in the words)')
       if (it.caption != null && !it.file) throw new DraftError('caption goes with file')
+      if ((it.as != null || it.view_once != null) && !it.file) throw new DraftError('as and view_once go with file')
       if ((it.reply_to || it.forward) && !pre.tidy) throw new DraftError('quote-replies and forwards are switched off on this Mac (he can type "turn on tidy your chats")')
       if (it.file) {
-        const f = pre.files?.get(String(it.file))
+        const f = pre.files?.get(fileKey(it.file, it.as, it.view_once)) ?? (it.as == null && it.view_once == null ? pre.files?.get(String(it.file)) : undefined)
         if (!f) throw new DraftError(`file not found or not readable: ${String(it.file).slice(0, 200)}`)
         const caption = it.caption == null ? undefined : String(it.caption).trim()
         if (caption && caption.length > MAX_CAPTION_CHARS) throw new DraftError(`the caption is over ${MAX_CAPTION_CHARS} characters`)
+        if (caption && ['audio', 'voice', 'sticker', 'video_note'].includes(kindOf(f))) throw new DraftError(`a ${KIND_WORD[kindOf(f)]} cannot carry a caption on WhatsApp: put the words in a message item before it`)
         const c = r.resolveChat(it.to)
         items.push({ kind: 'file', to: it.to, chatRef: c.ref, jid: c.jid, name: c.name, isGroup: c.isGroup, file: f, ...(caption ? { caption } : {}) })
       } else if (it.forward) {
@@ -221,7 +294,9 @@ export function buildItems(req: DraftRequestItem[], r: Resolver, pre: Prepared =
           if (mk.type === 14 || mk.type === 10) throw new DraftError(`message ${it.reply_to} is ${mk.type === 14 ? 'a deleted message' : 'a system notice'}: it cannot be replied to`)
           quote = { ref: String(it.reply_to), key: mk.key, text: mk.text.slice(0, 300), fromName: mk.key.fromMe ? 'you' : c.isGroup ? 'them' : c.name }
         }
-        items.push({ kind: 'text', to: it.to, chatRef: c.ref, jid: c.jid, name: c.name, isGroup: c.isGroup, messages: msgs, ...(quote ? { quote } : {}) })
+        const mentions = mentionsOf(it.mentions, msgs, c, r)
+        if (it.mention_all != null && it.mention_all !== false && (it.mention_all !== true || !c.isGroup)) throw new DraftError('mention_all: true is for a message to a group')
+        items.push({ kind: 'text', to: it.to, chatRef: c.ref, jid: c.jid, name: c.name, isGroup: c.isGroup, messages: msgs, ...(quote ? { quote } : {}), ...(mentions.length ? { mentions } : {}), ...(it.mention_all === true ? { mentionAll: true as const } : {}) })
       } else {
         const emoji = String(it.react!.emoji ?? '').trim()
         if (!emoji || emoji.length > 8 || /[\p{L}\p{N}]/u.test(emoji)) throw new DraftError('react.emoji must be a single emoji')
@@ -239,6 +314,7 @@ export function buildItems(req: DraftRequestItem[], r: Resolver, pre: Prepared =
   })
   if (errors.length) throw new DraftError(errors.join('\n'))
   if (items.length > 1 && items.some(i => i.kind === 'group')) throw new DraftError('a new group goes in a send check of its own')
+  if (items.filter(i => i.kind === 'action').length > MAX_ACTIONS) throw new DraftError(`at most ${MAX_ACTIONS} WhatsApp actions in one send check`)
   // Mixed with messages, what he reads first would not be what happens first (a "bye" after leaving): its own check.
   const manages = items.filter(i => i.kind === 'manage').length
   if (manages && manages !== items.length) throw new DraftError('group changes go in a send check of their own: put messages, files, forwards, reactions and mark-reads in another check')
@@ -254,7 +330,24 @@ export function buildItems(req: DraftRequestItem[], r: Resolver, pre: Prepared =
 // exactly what changes in which group, and his one yes does exactly that, nothing else.
 
 const MAX_MANAGE_ITEMS = 20
-const isManage = (it: DraftRequestItem) => it.admins != null || it.members != null || it.rename != null || it.description != null || it.leave != null
+/** WhatsApp actions in one check: each is one line he reads before his yes */
+const MAX_ACTIONS = 20
+const isManage = (it: DraftRequestItem) => it.action == null && (it.admins != null || it.members != null || it.rename != null || it.description != null || it.leave != null)
+
+/** @mentions: each name is one of his chats (a person) and is written as @Name in a bubble, where it goes. */
+function mentionsOf(v: unknown, msgs: string[], c: { isGroup: boolean; jid: string }, r: Resolver): { name: string; jid: string }[] {
+  if (v == null || (Array.isArray(v) && !v.length)) return []
+  if (!Array.isArray(v)) throw new DraftError('mentions must be a list of exact chat names')
+  const out: { name: string; jid: string }[] = []
+  for (const n of v.map(x => String(x).trim()).filter(Boolean)) {
+    const p = r.resolveChat(n)
+    if (p.isGroup) throw new DraftError(`"${n}" is a group: only people can be mentioned`)
+    if (!msgs.some(m => m.toLowerCase().includes(`@${n.toLowerCase()}`))) throw new DraftError(`write @${n} in the message where the mention goes`)
+    if (!out.some(x => x.jid === p.jid)) out.push({ name: n, jid: p.jid })
+  }
+  if (!c.isGroup && out.some(x => x.jid !== (c as { jid?: string }).jid)) throw new DraftError('in a chat with one person, only that person (or nobody) can be mentioned')
+  return out
+}
 
 const names = (v: unknown, what: string): string[] => {
   if (v == null) return []
@@ -414,6 +507,8 @@ export function buildOptions(items: DraftItem[], alternatives: unknown): DraftIt
   if (!Array.isArray(alternatives)) throw new DraftError('alternatives must be a list like [{messages: ["..."]}]')
   const first = items[0]
   if (items.length !== 1 || first?.kind !== 'text') throw new DraftError('alternatives only work with exactly one item that has messages (other wordings for the same person)')
+  // a mention belongs to the words it is written in: another wording would carry it silently
+  if (first.mentions?.length || first.mentionAll) throw new DraftError('a message with mentions goes as one wording: leave alternatives out')
   if (alternatives.length + 1 > MAX_OPTIONS) throw new DraftError(`at most ${MAX_OPTIONS} options in one send check`)
   const options: DraftItem[][] = [[first]]
   alternatives.forEach((a, i) => {
@@ -451,7 +546,12 @@ export const SEND_MARK = '📤'
 export const BRIDGE_MARK = '🛡'
 
 function textSection(t: TextItem): string {
-  return `*To ${who(t)}*${t.messages.length > 1 ? ` (${t.messages.length} messages)` : ''}${replying(t)}\n${bubbles(t.messages)}`
+  return `*To ${who(t)}*${t.messages.length > 1 ? ` (${t.messages.length} messages)` : ''}${replying(t)}${mentioning(t)}\n${bubbles(t.messages)}`
+}
+/** who the message mentions (they get a notification), under the name */
+function mentioning(t: TextItem): string {
+  if (t.mentionAll) return '\n_mentions everyone in the group_'
+  return t.mentions?.length ? `\n_mentions ${t.mentions.map(m => plain(m.name, 40)).join(', ')}_` : ''
 }
 /** "replying to her "are you coming?"" under the name: what the quote-reply points at */
 function replying(t: TextItem): string {
@@ -459,11 +559,13 @@ function replying(t: TextItem): string {
   const whose = t.quote.key.fromMe ? 'your' : t.isGroup ? 'the' : 'their'
   return `\n_replying to ${whose} message "${plain(t.quote.text, 60) || '…'}"_`
 }
-/** a file by its name and size, the way he would recognise it */
+/** a file by its name and size, the way he would recognise it; how it goes when the name doesn't say (a voice note, a sticker, view once) */
 export function fileLine(f: FileInfo): string {
-  const kb = f.size / 1024
-  const size = kb < 1 ? '1 KB' : kb < 1024 ? `${Math.round(kb)} KB` : `${(kb / 1024).toFixed(1)} MB`
-  return `📎 ${plain(f.name, 80)} (${size})${f.from ? ` · from ${plain(f.from, 60)}` : ''}`
+  const k = f.kind ? kindOf(f) : null
+  // (a .jpg that is not really a photo, or one sent as a file on purpose, goes as a file: he is told)
+  const looks = /\.(jpe?g|png|webp|heic|mp4|m4v|mov)$/i.test(f.name)
+  const as = k && (['voice', 'sticker', 'gif', 'video_note'].includes(k) || (k === 'document' && looks)) ? ` · as a ${KIND_WORD[k]}` : ''
+  return `📎 ${plain(f.name, 80)} (${sizeWords(f.size)})${as}${f.viewOnce ? ' · view once' : ''}${f.from ? ` · from ${plain(f.from, 60)}` : ''}`
 }
 function fileSection(f: FileItem): string {
   return `*To ${who(f)}*\n${fileLine(f.file)}${f.caption ? `\n${bubbles([f.caption])}` : ''}`
@@ -495,6 +597,11 @@ function manageLine(m: ManageItem, bold: boolean): string {
   const line = `${bold ? `*${w.head}*` : w.head}${w.rest ? ` ${w.rest}` : ''}`
   return w.quoteText ? `${line}\n${quote(w.quoteText)}` : line
 }
+/** the line's first line in bold (the rest is the words it quotes) */
+const boldHead = (line: string) => line.replace(/^([^\n]+)/, (_m, h: string) => `*${h.replace(/\*/g, '').trim()}*`)
+/** everything an action does, as a stable string (a file by its hash and name, not where the bridge's copy sits) */
+export const actionData = (d: Record<string, unknown>) => JSON.stringify(d, (k, v) => (k === 'path' || k === 'mtimeMs' || k === 'from' ? undefined : v))
+
 /** Every item of this check changes a group (group admin): nothing is "sent" to anyone. */
 export const isGroupChange = (d: Draft) => d.items.length > 0 && d.items.every(i => i.kind === 'manage')
 
@@ -511,6 +618,7 @@ export function renderPreview(d: Draft, now = Date.now(), alsoGoing: Draft[] = [
   const fwds = d.items.filter(i => i.kind === 'forward') as ForwardItem[]
   const groups = d.items.filter(i => i.kind === 'group') as GroupItem[]
   const manages = d.items.filter(i => i.kind === 'manage') as ManageItem[]
+  const acts = d.items.filter(i => i.kind === 'action') as ActItem[]
   const when = d.sendAt ? sayWhen(d.sendAt, now) : ''
   const goes = when ? ` · goes ${when}` : ''
   const parts: string[] = []
@@ -524,6 +632,15 @@ export function renderPreview(d: Draft, now = Date.now(), alsoGoing: Draft[] = [
     if (d.note) parts.push(`_${plain(d.note, 240)}_`)
     if (g.messages.length) parts.push(`\n${g.messages.length > 1 ? `First ${g.messages.length} messages in it` : 'First message in it'}:\n${bubbles(g.messages)}`)
     ask = g.messages.length ? 'Say *yes* to make it and send.' : 'Say *yes* to make it.'
+  } else if (acts.length && acts.length === d.items.length) {
+    // anything else WhatsApp does: one plain line per action, exactly what is done (src/lib/wa-actions.ts)
+    if (acts.length === 1) parts.push(`${SEND_MARK} ${boldHead(acts[0]!.line)}${goes}`)
+    else {
+      parts.push(`${SEND_MARK} *${count(acts.length, 'thing')} to do*${goes}`)
+      for (const a of acts) parts.push(`• ${a.line}`)
+    }
+    if (d.note) parts.push(`_${plain(d.note, 240)}_`)
+    ask = when ? `Say *yes* and it is done ${when}, by itself.` : acts.length === 1 ? 'Say *yes* to do it.' : 'Say *yes* to do all of it.'
   } else if (manages.length && manages.length === d.items.length) {
     // group admin: alone in its check, never at a set time (buildItems and createDraft refuse both)
     if (manages.length === 1) parts.push(`${SEND_MARK} ${manageLine(manages[0]!, true)}`)
@@ -544,7 +661,7 @@ export function renderPreview(d: Draft, now = Date.now(), alsoGoing: Draft[] = [
     ask = when ? `Say ${nums} and that one goes ${when} by itself (*yes* picks 1).` : `Say ${nums} to send that one (*yes* sends 1).`
   } else if (d.items.length === 1 && texts.length === 1) {
     const t = texts[0]!
-    parts.push(`${SEND_MARK} *To ${who(t)}*${t.messages.length > 1 ? ` (${t.messages.length} messages)` : ''}${goes}${replying(t)}`)
+    parts.push(`${SEND_MARK} *To ${who(t)}*${t.messages.length > 1 ? ` (${t.messages.length} messages)` : ''}${goes}${replying(t)}${mentioning(t)}`)
     if (d.note) parts.push(`_${plain(d.note, 240)}_`)
     parts.push(bubbles(t.messages))
     ask = when ? `Say *yes* and it goes ${when} by itself.` : 'Say *yes* to send.'
@@ -577,6 +694,7 @@ export function renderPreview(d: Draft, now = Date.now(), alsoGoing: Draft[] = [
     if (reacts.length) head.push(count(reacts.length, 'reaction'))
     if (reads.length) head.push(`${count(reads.length, 'chat')} to mark read`)
     if (manages.length) head.push(count(manages.length, 'group change'))
+    if (acts.length) head.push(count(acts.length, 'other thing'))
     parts.push(`${SEND_MARK} *${head.join(' + ')}*${goes}`)
     if (d.note) parts.push(`_${plain(d.note, 240)}_`)
     // in the order they go out (a file meant to follow a message comes after it)
@@ -584,6 +702,7 @@ export function renderPreview(d: Draft, now = Date.now(), alsoGoing: Draft[] = [
       if (i.kind === 'text') parts.push(`\n${textSection(i)}`)
       else if (i.kind === 'file') parts.push(`\n${fileSection(i)}`)
       else if (i.kind === 'forward') parts.push(`\n${forwardSection(i)}`)
+      else if (i.kind === 'action') parts.push(`\n${boldHead(i.line)}`) // where it happens, between the messages (a block after a "bye")
     }
     if (reacts.length) {
       parts.push('\n*Reactions*')
@@ -598,7 +717,7 @@ export function renderPreview(d: Draft, now = Date.now(), alsoGoing: Draft[] = [
       for (const m of manages) parts.push(`• ${manageLine(m, false)}`)
       if (manages.some(m => m.action === 'leave')) parts.push(LEAVE_NOTE)
     }
-    ask = when ? `Say *yes* and all of it goes ${when} by itself.` : `Say *yes* to ${reads.length || manages.length ? 'do' : 'send'} all of it.`
+    ask = when ? `Say *yes* and all of it goes ${when} by itself.` : `Say *yes* to ${reads.length || manages.length || acts.length ? 'do' : 'send'} all of it.`
   }
   const mine = new Set(d.items.map(i => i.chatRef))
   const others = alsoGoing.filter(w => w.code !== d.code && w.sendAt && w.items.some(i => mine.has(i.chatRef)))
@@ -622,6 +741,8 @@ export function summaryOf(d: Draft): string {
     const tail = w.rest ? (w.rest.length > 80 ? `${w.rest.slice(0, 79)}…` : w.rest) : plain(w.quoteText ?? '', 80)
     return `${w.head}${tail ? ` ${tail}` : ''}${n ? ` (and ${count(n, 'more change')})` : ''}`
   }
+  const a = d.items.find(i => i.kind === 'action') as ActItem | undefined
+  if (a && !t) return `${plain(a.line.split('\n')[0]!, 100)}${d.items.length > 1 ? ` (and ${count(d.items.length - 1, 'more')})` : ''}`
   const names = list(namesOf(d))
   if (t) return `To ${names}: "${plain(t.messages[0] ?? '', 60)}"${t.quote ? ` (as a reply to "${plain(t.quote.text, 40) || '…'}")` : ''}${d.options?.length ? ` (the first of ${d.options.length} options)` : ''}`
   const f = d.items.find(i => i.kind === 'file') as FileItem | undefined
@@ -699,7 +820,7 @@ export function readTerminalAnswer(store: Store, d: Draft, session: string, prom
   if (!shown || shown.state !== 'shown' || now < shown.at) return { kind: 'none' } // not on his screen, or already answered
   const to = list(namesOf(d))
   const text = String(prompt ?? '').trim()
-  const v = classify(text, d.items.map(i => i.name))
+  const v = classify(text, d.items.flatMap(chatNameOf))
   if (d.status === 'pending' && now - shown.at < TERMINAL_READ_MS) {
     // typed while the reply was still running: it can't be about words he had not seen (shown again at the next reply end)
     return { kind: 'none', note: `His message ${SAID(text)} came in before he could have read the words for ${to} (ref ${d.code}), so it was NOT taken as his answer and nothing was sent. The words show again under your reply; say nothing about sending.` }
@@ -767,7 +888,7 @@ export function readTerminalAnswer(store: Store, d: Draft, session: string, prom
  * no time against a set time, no pick the check doesn't have. Null = his prompt can never be used as the yes.
  */
 export function terminalClaim(text: string, d: Draft, now: number): { items: DraftItem[] | null } | null {
-  let v = leadingYes(text, d.items.map(i => i.name))
+  let v = leadingYes(text, d.items.flatMap(chatNameOf))
   if (!v) {
     const near = nearYes(text)
     if (!near || near.time || near.pick) return null
@@ -794,8 +915,11 @@ export function approveTerminal(store: Store, d: Draft, items: DraftItem[] | nul
 /** What a check says, to tell "the very same words" apart (one per item, in order). */
 export function wordsOf(items: DraftItem[]): string {
   return JSON.stringify(items.map(i => {
-    if (i.kind === 'text') return [i.chatRef, 'text', i.messages, i.quote?.ref ?? null]
-    if (i.kind === 'file') return [i.chatRef, 'file', i.file.from ?? i.file.name, i.file.size, i.caption ?? null]
+    // (what a check made before mentions, kinds and hashes were kept says stays exactly as it was)
+    if (i.kind === 'text') return [i.chatRef, 'text', i.messages, i.quote?.ref ?? null, ...(i.mentions?.length || i.mentionAll ? [(i.mentions ?? []).map(m => m.jid), !!i.mentionAll] : [])]
+    if (i.kind === 'file') return [i.chatRef, 'file', i.file.from ?? i.file.name, i.file.size, i.caption ?? null, ...(i.file.sha256 ? [i.file.sha256, i.file.kind ?? null, !!i.file.viewOnce] : [])]
+    // an action: which one, the line he reads and everything it does (a file by its hash, never where the copy sits)
+    if (i.kind === 'action') return [i.chatRef, 'action', i.action, i.line, actionData(i.data)]
     if (i.kind === 'forward') return [i.chatRef, 'forward', i.fromRef]
     if (i.kind === 'react') return [i.chatRef, 'react', i.messageRef, i.emoji]
     if (i.kind === 'group') return [i.chatRef, 'group', i.members.map(m => m.chatRef), i.messages]
@@ -831,7 +955,9 @@ export function createDraft(
   // A group change and a message to that group are not corrected versions of each other: neither replaces the other.
   // Group changes add up rather than correct each other: one replaces a waiting change only when every change in that
   // check is of the same group and kind as one of these ("make Jonas admin", then "make Ines admin instead").
-  const fam = (i: DraftItem) => (i.kind === 'manage' ? `change:${i.chatRef}:${i.action}` : i.chatRef)
+  // A WhatsApp action replaces only the same action on the same chat ("make it 3 options"): blocking Maya is not a
+  // corrected version of the message waiting for her.
+  const fam = (i: DraftItem) => (i.kind === 'manage' ? `change:${i.chatRef}:${i.action}` : i.kind === 'action' ? `act:${i.chatRef}:${i.action}` : i.chatRef)
   const mine = new Set(items.map(fam))
   const sameFamily = (p: Draft) => (isGroupChange(p) ? p.items.every(i => mine.has(fam(i))) : p.items.some(i => mine.has(fam(i))))
   const origin = more.origin ?? null
@@ -942,7 +1068,13 @@ export type Outcome =
 export const FRESH_MS = 15 * 60_000
 
 const NAME_NOISE = new Set(['mobile', 'office', 'work', 'home', 'new', 'old', 'personal', 'number', 'whatsapp', 'the', 'and', 'group'])
-const nameWords = (d: Draft) => [...new Set(d.items.flatMap(i => normalize(i.name).split(' ')))].filter(w => w.length >= 3 && !NAME_NOISE.has(w))
+/**
+ * The names his words can pick a check by: the chats of his it is for. Never an action's "you" or "your status", nor a
+ * name a link, a community or a channel chose (fresh review, 16 Dec 2026: "yes thank you" picked his privacy change over
+ * the message waiting for Lena).
+ */
+export const chatNameOf = (i: DraftItem): string[] => (i.kind === 'action' && (i.self || !/^c\d+$/.test(i.chatRef)) ? [] : [i.name])
+const nameWords = (d: Draft) => [...new Set(d.items.flatMap(chatNameOf).flatMap(n => normalize(n).split(' ')))].filter(w => w.length >= 3 && !NAME_NOISE.has(w))
 const saysName = (text: string, d: Draft) => { const w = new Set(normalize(text).split(' ')); return nameWords(d).some(n => w.has(n) || w.has(n + 's')) }
 /** "Maya", "the one to Maya": nothing but the person's name, as an answer to "which one?" */
 const justNames = (text: string, d: Draft) => {
@@ -1023,7 +1155,7 @@ export function readAnswer(store: Store, msg: OwnerMessage, ctx: Ctx): Outcome {
   let swiped = false // a message that is neither a send check nor the bridge's own "which one?"
   if (msg.quotedId) {
     const q = store.draftForPreviewMsg(msg.quotedId)
-    if (q) return answerOne(store, q, classify(text, q.items.map(i => i.name)), msg, ctx, true, false)
+    if (q) return answerOne(store, q, classify(text, q.items.flatMap(chatNameOf)), msg, ctx, true, false)
     swiped = !(ctx.which?.msgIds ?? []).includes(msg.quotedId)
   }
 
@@ -1031,7 +1163,7 @@ export function readAnswer(store: Store, msg: OwnerMessage, ctx: Ctx): Outcome {
   if (!swiped && ctx.which && now - ctx.which.at < WHICH_MS) {
     const listed = ctx.which.codes.map(c => store.getDraft(c)).filter((d): d is Draft => !!d && d.status === 'pending')
     if (listed.length) {
-      const v = classify(text, listed.flatMap(d => d.items.map(i => i.name)))
+      const v = classify(text, listed.flatMap(d => d.items.flatMap(chatNameOf)))
       const named = listed.filter(d => saysName(text, d))
       let chosen: Draft[] | null = null
       if (v.kind === 'approve' && v.pick === 'all') chosen = listed
@@ -1048,7 +1180,7 @@ export function readAnswer(store: Store, msg: OwnerMessage, ctx: Ctx): Outcome {
       // "1. Also what time is the call" as his answer to "which one do I send?": the opening picks one of them, and
       // the rest is for the session, which gets all of it and finishes that one on this yes.
       if (v.kind === 'other' && ctx.which.verb === 'send') {
-        const opens = openingYes(text, listed.flatMap(d => d.items.map(i => i.name)), { bare: true })
+        const opens = openingYes(text, listed.flatMap(d => d.items.flatMap(chatNameOf)), { bare: true })
         const usable = !!opens && !opens.changed && !opens.timed
         const k = opens && usable && typeof opens.v.pick === 'number' ? opens.v.pick : 0
         const byName = opens && usable ? listed.filter(d => saysName(opens.head, d)) : []
@@ -1065,7 +1197,7 @@ export function readAnswer(store: Store, msg: OwnerMessage, ctx: Ctx): Outcome {
   // 3) Nothing is waiting for his yes.
   if (!waiting.length) {
     const sched = store.scheduledDrafts()
-    const v = classify(text, sched.flatMap(d => d.items.map(i => i.name)))
+    const v = classify(text, sched.flatMap(d => d.items.flatMap(chatNameOf)))
     if (v.kind !== 'approve') return { kind: 'none' }
     // "send it now" while a message he already approved is waiting for its time: that one goes now
     // (putting the words up again would send them twice, now and at the time).
@@ -1088,14 +1220,14 @@ export function readAnswer(store: Store, msg: OwnerMessage, ctx: Ctx): Outcome {
   }
 
   // 4) One is waiting: his yes is about it.
-  if (waiting.length === 1) return answerOne(store, waiting[0]!, classify(text, waiting[0]!.items.map(i => i.name)), msg, ctx, false, swiped)
+  if (waiting.length === 1) return answerOne(store, waiting[0]!, classify(text, waiting[0]!.items.flatMap(chatNameOf)), msg, ctx, false, swiped)
 
   // 5) Several are waiting.
   const named = waiting.filter(d => saysName(text, d))
   if (named.length === 1 && !swiped) {
-    const v = classify(text, named[0]!.items.map(i => i.name))
+    const v = classify(text, named[0]!.items.flatMap(chatNameOf))
     // "Send Maya's. Also remind me about the gym at 6": the opening sentence names the one he means
-    const opens = v.kind === 'other' ? openingYes(text, named[0]!.items.map(i => i.name)) : null
+    const opens = v.kind === 'other' ? openingYes(text, named[0]!.items.flatMap(chatNameOf)) : null
     if (v.kind !== 'other' || (opens && saysName(opens.head, named[0]!))) return answerOne(store, named[0]!, v, msg, ctx, true, false)
   }
   let v = classify(text)
@@ -1106,7 +1238,7 @@ export function readAnswer(store: Store, msg: OwnerMessage, ctx: Ctx): Outcome {
   // "which one?" the bridge asks that itself. The session never picks the person for him.
   let opened: string | null = null
   if (v.kind === 'other') {
-    const opens = openingYes(text, waiting.flatMap(d => d.items.map(i => i.name)))
+    const opens = openingYes(text, waiting.flatMap(d => d.items.flatMap(chatNameOf)))
     if (opens) {
       if (opens.changed || opens.timed || (msg.spoken && normalize(opens.head) === 'go')) return { kind: 'none' } // took it back, a when, or a spoken "go": never kept as a yes
       v = { kind: 'approve', strength: opens.v.strength }
@@ -1198,7 +1330,7 @@ function retimed(d: Draft, msg: OwnerMessage, ctx: Ctx, v?: Approve, later = fal
 function answerOne(store: Store, d: Draft, v: Verdict, msg: OwnerMessage, ctx: Ctx, direct: boolean, swiped: boolean): Outcome {
   if (v.kind !== 'other' || d.status !== 'pending' || d.previewAt == null) return decideOne(store, d, v, msg, ctx, direct, swiped)
   const nOpts = d.options?.length ?? 0
-  const opens = openingYes(msg.text, d.items.map(i => i.name), { bare: nOpts > 0, options: nOpts > 0 })
+  const opens = openingYes(msg.text, d.items.flatMap(chatNameOf), { bare: nOpts > 0, options: nOpts > 0 })
   if (!opens) return decideOne(store, d, v, msg, ctx, direct, swiped)
   // a when has its own road (the same words go up with that time, on this yes): "Send it. Tomorrow morning"
   if (opens.timed) return retimed(d, msg, ctx, opens.v, !opens.now)
@@ -1499,7 +1631,9 @@ export function renderScheduled(drafts: Draft[], now: number): string {
 }
 
 export type SendResult = {
-  name: string; isGroup: boolean; kind: 'text' | 'react' | 'read' | 'file' | 'forward' | 'group' | 'manage'; state: 'ok' | 'failed' | 'unknown'; emoji?: string; warning?: boolean; file?: string; why?: string
+  name: string; isGroup: boolean; kind: 'text' | 'react' | 'read' | 'file' | 'forward' | 'group' | 'manage' | 'action'; state: 'ok' | 'failed' | 'unknown'; emoji?: string; warning?: boolean; file?: string; why?: string
+  /** an action only: what WhatsApp gave back to show him (a new invite link, a call link) */
+  told?: string
   /**
    * group only: the people WhatsApp left out, who was asked for, how its first messages went (`went` of `total`; the
    * one after the last that went is the one that failed or may not have arrived), and why making it failed
@@ -1532,6 +1666,24 @@ export async function executeDraft(store: Store, d: Draft, sender: Sender, gapMs
       results.push(r)
       continue
     }
+    if (item.kind === 'action') {
+      const head = item.line.split('\n')[0]!
+      try {
+        if (!sender.doAction) throw new Error('this WhatsApp connection does not do that')
+        const out = await sender.doAction(item)
+        store.addReceipt(d.code, idx, 0, 'sent', out.id ?? null, null)
+        ok++
+        results.push({ ...base, kind: 'action', state: 'ok', text: head, ...(out.told ? { told: out.told } : {}) })
+      } catch (e) {
+        // only a clear no from WhatsApp is "not done"; no answer may still have done it
+        const unknown = (e as Error)?.name === 'SendTimeout' || (e as any)?.maybeDone === true || (/timed? ?out/i.test(String((e as Error)?.message)) && !(e as any)?.isBoom)
+        const error = String((e as Error)?.message ?? e).slice(0, 200)
+        store.addReceipt(d.code, idx, 0, unknown ? 'unknown' : 'failed', null, error)
+        failed++
+        results.push({ ...base, kind: 'action', state: unknown ? 'unknown' : 'failed', text: head, ...(unknown ? {} : { error }) })
+      }
+      continue
+    }
     if (item.kind === 'manage') {
       const r = await changeGroup(store, d.code, idx, item, sender)
       r.state === 'ok' && !r.skipped?.length && !r.unsure?.length ? ok++ : failed++
@@ -1543,7 +1695,7 @@ export async function executeDraft(store: Store, d: Draft, sender: Sender, gapMs
       for (const [part, text] of item.messages.entries()) {
         try {
           if (part > 0 && gapMs > 0) await sleep(gapMs)
-          const id = await sender.sendText(item.jid, text, part === 0 && item.quote ? { key: item.quote.key, text: item.quote.text } : undefined)
+          const id = await sender.sendText(item.jid, text, part === 0 && item.quote ? { key: item.quote.key, text: item.quote.text } : undefined, item.mentions, part === 0 && !!item.mentionAll)
           store.addReceipt(d.code, idx, part, id ? 'sent' : 'unknown', id, null)
           if (!id) state = 'unknown'
         } catch (e) {
@@ -1728,6 +1880,18 @@ function groupReport(x: SendResult): string {
 export function renderReport(r: SendReport, setFor?: string, words?: string[]): string {
   const g = r.results.find(x => x.kind === 'group')
   if (g) return groupReport(g)
+  const acts = r.results.filter(x => x.kind === 'action')
+  if (acts.length) {
+    const line = (x: SendResult) => (x.state === 'ok' ? `✓ ${x.text}${x.told ? `\n${x.told}` : ''}`
+      : x.state === 'unknown' ? `? Not sure this was done: ${x.text}. WhatsApp did not answer clearly; look before asking again.`
+        : `✗ NOT done: ${x.text}${x.error ? ` (${plain(x.error.replace(/[<>]/g, ''), 120)})` : ''}. I won't retry on my own.`)
+    const others = r.results.filter(x => x.kind !== 'action')
+    if (!others.length) {
+      const one = acts.length === 1 && acts[0]!.state === 'ok'
+      return `${SEND_MARK} ${one ? `Done ✓ ${acts[0]!.text}${acts[0]!.told ? `\n${acts[0]!.told}` : ''}` : acts.map(line).join('\n')}`
+    }
+    return `${renderReport({ ...r, results: others, failed: others.filter(x => x.state !== 'ok').length }, setFor, words)}\n${acts.map(line).join('\n')}`
+  }
   const manages = r.results.filter(x => x.kind === 'manage')
   if (manages.length) {
     const lines = manages.flatMap(manageReport)

@@ -93,7 +93,8 @@ test('a default 80 x 24 window: the word alone, as it is and centred, and the wh
 })
 
 test('the atom beside the word in a window wide and tall enough; the word alone or nothing in smaller ones', async () => {
-  for (const [cols, rows, want] of [[96, 24, 'wide'], [widthOf(WIDE), 21, 'wide'], [widthOf(WIDE), 20, 'word'], [120, 40, 'wide'], [widthOf(WIDE) - 1, 40, 'word'],
+  for (const [cols, rows, want] of [[96, 24, 'wide'], [widthOf(WIDE), 22, 'wide'], [widthOf(WIDE), 21, 'word'], // one row more since the line on the Alfred team (16 Dec 2026)
+    [120, 40, 'wide'], [widthOf(WIDE) - 1, 40, 'word'],
     [100, 20, 'word'], [80, 15, 'none'], [widthOf(WORD) - 1, 40, 'none']] as const) {
     const lines = await welcome(cols, rows)
     sayAll(lines, cols, rows)

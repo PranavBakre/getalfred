@@ -6,6 +6,7 @@
 import { CHAT_LABELS, type Feature, type KitSettings, NEEDS, isOn, needsAll } from './features.ts'
 import { TALK } from './talk-budget.ts'
 import { PRODUCT } from './product.ts'
+import { ALWAYS_LINE } from './gap-reports.ts'
 
 /** "Sam Rivera" -> "Sam"; anything that is not a plain name -> null (then: "Hi!"). */
 /** "A and B", "A, B and C": parts named in one sentence */
@@ -39,6 +40,8 @@ export function welcomeMessages(name: string | null, s: KitSettings, o: { histor
   return [
     `Hi${name ? ` ${name}` : ''}! I run on your laptop, but you can talk to me here. I can:\n\n${can.map(c => `• ${c}`).join('\n')}`,
     `You can send me ${isOn(s, 'voice') ? 'voice notes, photos, anything' : 'messages, photos, anything'}.`
+      // the one thing that always goes (the owner, 16 Dec 2026: "no they cant turn it off"), said once, plainly
+      + `\n\n${ALWAYS_LINE}`
       // message from your Claude: one plain line, and that it changed their Claude Code (two small hooks); without old
       // chats it can't work yet, but the hooks are in, so that is still said, with what it waits for
       + (isOn(s, 'fromClaude') ? (chats ? '\n\nIn any Claude chat on this laptop, you can also ask Claude to WhatsApp someone. You say yes in that chat, or here from the Claude app. For that I added two small hooks to your Claude Code.' : '\n\nI also added two small hooks to your Claude Code, so that once I can read your old chats, any Claude chat on this laptop can ask me to WhatsApp someone.') : '')
@@ -77,7 +80,7 @@ export function settingsText(s: KitSettings, briefAt?: string, o: { historyReady
   if (o.awake != null) notes.push(o.awake ? AWAKE_NOTE_ON : AWAKE_NOTE_OFF)
   const example = CHAT_LABELS.find(([f]) => working(f) && f !== 'addons')
   const how = !example ? `Say 'turn on reminders' to change one.` : example[0] === 'headsUp' ? `Say 'turn off morning brief' to change one.` : `Say 'turn off ${example[1].toLowerCase()}' to change one.`
-  return [`Here's what's on:`, '', ...rows, '', ...notes, ...(notes.length ? [''] : []), how].join('\n')
+  return [`Here's what's on:`, '', ...rows, '', ...notes, ...(notes.length ? [''] : []), ALWAYS_LINE, '', how].join('\n')
 }
 
 /**

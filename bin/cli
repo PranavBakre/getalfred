@@ -498,7 +498,7 @@ cmd_install() {
   # 1. Welcome
   clear_screen
   if (( FANCY )); then
-    # The title, the picture, what it is, three lines on how it runs (the yes to permission prompts off is given here)
+    # The title, the picture, what it is, four lines on how it runs (the yes to permission prompts off is given here)
     # and the key line. The picture is the owner's design: the atom beside the word (assets/alfred.txt, 89 columns)
     # in a window wide and tall enough for it and everything under it; the word alone (assets/alfred-word.txt, 45
     # columns) in a default 80 x 24 window; none in a smaller one.
@@ -508,6 +508,7 @@ cmd_install() {
       "  ${D}·${R} Claude Code runs with permission prompts off, so it works while you're away."
       "  ${D}·${R} It links WhatsApp the way WhatsApp Web does (unofficial, a small risk)."
       "  ${D}·${R} What it reads goes to Claude. Nothing goes to anyone without your yes."
+      "  ${D}·${R} One exception: a short line to the Alfred team when it can't do something."
       ""
     )
     local keys="Press Enter to set it up · Esc to leave"

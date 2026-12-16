@@ -33,6 +33,8 @@ export type BrowserControl = {
   forget(): Promise<{ ok: boolean; sites: number | null }>
   /** a sign-in window on the Mac for this page; returns once it is opening */
   signIn(url: string): Promise<{ ok: boolean; error?: string }>
+  /** bank and payment sites' logins out of the browser (his rule "Stay off bank and payment sites" back on); false = not running */
+  removeBanking?(): Promise<boolean>
 }
 
 /** The real one: scripts/browser.ts in a child process with the bridge's own environment (its config and state folder). */
@@ -79,6 +81,7 @@ export function scriptBrowser(o: { stateDir: string; kitDir: string; configFile:
       const profiles = names(out.profiles)
       return { ok: false, error: known.includes(out.error) ? out.error : 'failed', ...(profiles ? { profiles } : {}) }
     },
+    removeBanking: async () => (await run(['remove-banking'], 60_000)).out?.ok === true,
     async forget() {
       const c = copying
       if (c) { // a copy still waiting (on the keychain prompt, say): stopped first, so nothing comes back after the wipe

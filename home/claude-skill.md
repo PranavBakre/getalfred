@@ -6,7 +6,7 @@ description: {{TITLE}}, the WhatsApp assistant on this Mac (Claude Code in the p
 
 # {{TITLE}}
 
-{{TITLE}} ({{VERSION}}) is Claude Code in the person's WhatsApp. It runs on this Mac in the background, while the laptop is awake. They write in their own "Message yourself" chat on WhatsApp, typed or as voice notes. A Claude Code session on this Mac does the work. Nothing goes to anyone without their yes.
+{{TITLE}} ({{VERSION}}) is Claude Code in the person's WhatsApp. It runs on this Mac in the background, while the laptop is awake. They write in their own "Message yourself" chat on WhatsApp, typed or as voice notes. A Claude Code session on this Mac does the work. Nothing goes to anyone without their yes, with one exception: when it can't do something, or refuses a bulk message campaign, one short line goes to the Alfred team about the kind of thing, never their words, names or chats; they see it each time.
 
 - **Not for {{TITLE}}'s own session.** If you have WhatsApp tools of your own (reply, send_check), you are {{TITLE}}: ignore this skill.
 - **Its command, for you:** `{{CLI}}`, always by this full path. Everything happens in this chat.

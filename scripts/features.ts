@@ -16,7 +16,8 @@ import { appsStamp } from '../src/lib/apps.ts'
 import { execFileSync } from 'node:child_process'
 import { existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { CHAT_LABELS, FEATURE_NAMES, FEATURES, type Feature, HEADS_UP_LABEL, NEEDS, isOn, needsAll, partNamed, readSettings, sessionTag, writeSettings } from '../src/lib/features.ts'
+import { CHAT_LABELS, CODE_VERSION, FEATURE_NAMES, FEATURES, type Feature, HEADS_UP_LABEL, NEEDS, isOn, needsAll, partNamed, readSettings, sessionTag, writeSettings } from '../src/lib/features.ts'
+import { recordChoice } from '../src/lib/your-changes.ts'
 import { STATE_DIR } from '../src/lib/paths.ts'
 import { addonsDirFor, addonsStamp } from '../src/lib/addons.ts'
 import { connectStamp } from '../src/lib/connect.ts'
@@ -114,6 +115,7 @@ try {
     if (!f) throw new Error(`no part called "${said}". Parts: ${CHAT_LABELS.map(([, l]) => `"${l.toLowerCase()}"`).join(', ')}`)
     s.features[f] = mode === 'on'
     writeSettings(STATE_DIR, s)
+    recordChoice(STATE_DIR, `part:${f}`, mode === 'on', 'terminal', CODE_VERSION) // his own: an update never undoes it
     const missing = (NEEDS[f] ?? []).filter(n => !isOn(s, n))
     const running = await apply(`${f} is ${mode}${mode === 'on' && missing.length ? `, but it stays off until ${missing.join(' and ')} ${missing.length > 1 ? 'are' : 'is'} on too` : ''}`)
     // the daily task lives in the bridge: only while it runs (a stopped bridge ignores the task of a part that is off,
@@ -124,6 +126,7 @@ try {
     if (a === undefined) throw new Error('usage: prefix "TEXT" (use "" for none)')
     s.replyPrefix = a === '' ? '' : a.endsWith(' ') ? a : a + ' '
     writeSettings(STATE_DIR, s)
+    recordChoice(STATE_DIR, 'prefix', s.replyPrefix, 'terminal', CODE_VERSION)
     await apply(`every reply now starts with ${s.replyPrefix ? `"${s.replyPrefix.trim()}"` : 'nothing'}`)
   } else if (mode === 'model') {
     if (!a) throw new Error('usage: model NAME [EFFORT], e.g. model sonnet medium')
@@ -131,6 +134,8 @@ try {
     writeSettings(STATE_DIR, next)
     const saved = readSettings(STATE_DIR)
     if (saved.model !== a || (b && saved.effort !== b)) throw new Error('that model or effort name is not usable (plain names like sonnet, opus, opus[1m]; low, medium, high, xhigh, max)')
+    recordChoice(STATE_DIR, 'model', saved.model, 'terminal', CODE_VERSION)
+    if (b) recordChoice(STATE_DIR, 'effort', saved.effort, 'terminal', CODE_VERSION)
     await apply(`the session will run ${saved.model} at ${saved.effort} effort`)
   } else {
     throw new Error('usage: features.ts list | on NAME | off NAME | prefix "TEXT" | model NAME [EFFORT] | tag')

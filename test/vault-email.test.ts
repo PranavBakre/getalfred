@@ -26,6 +26,7 @@ import { selfMsg, startBridge, tick, tmp, until } from './helpers.ts'
 import { readProduct } from '../src/lib/product.ts'
 
 const TEMPLATE = readFileSync(new URL('../home/CLAUDE.template.md', import.meta.url), 'utf8')
+const VAULT_RULES = readFileSync(new URL('../home/vault-rules.template.md', import.meta.url), 'utf8') // Vault's how-to (16 Dec 2026: out of CLAUDE.md, read at a login wall)
 const toSelf = (sock: any): string[] => sock.toSelf().map((m: any) => String(m.content.text).replace(/^⚛️ /, ''))
 const off = (...fs: string[]): KitSettings => ({ ...DEFAULTS, features: { ...DEFAULTS.features, ...Object.fromEntries(fs.map(f => [f, false])) } })
 /** A clock that moves a little every time it is read, so "his first message after it" is never a tie. */
@@ -59,7 +60,9 @@ test('the rules: an email section and a Vault section only while each part is on
   assert.match(all, /## Email: his Gmail/)
   assert.match(all, /Sending \(hard rule\): only through `email_check`/)
   assert.match(all, /## Saved passwords: Vault/)
-  assert.match(all, /Emailed: read the newest one from that site in his Gmail/)
+  assert.match(all, /read `vault-rules\.md` in this folder first/)
+  assert.match(renderRules(VAULT_RULES, DEFAULTS), /Emailed: read the newest one from that site in his Gmail/)
+  assert.doesNotMatch(renderRules(VAULT_RULES, off('email')), /Emailed: read the newest/)
   assert.match(all, /you call `vault` cmd offer\*\* \(never a helper: it reports the wall to you\) before a word to him about it/)
   const noEmail = renderRules(TEMPLATE, off('email'))
   assert.doesNotMatch(noEmail, /## Email: his Gmail|Emailed: read the newest/)
@@ -464,7 +467,8 @@ test('the session\'s vault tool through the bridge: a login wall signed through 
     await s.http('POST', '/vault', { cmd: 'type', tab: 1, ref: '7', text: '493817' })
     const b = await s.http('POST', '/vault', { cmd: 'open', url: 'https://netbanking.hdfcbank.com/' })
     assert.equal(b.status, 400)
-    assert.match(b.body.error, /banking or payment site\. Alfred never signs in to banks or payment sites, because they move money/)
+    // his rule "Stay off bank and payment sites" (on unless he switches it off; 16 Dec 2026: every rule is his to change)
+    assert.match(b.body.error, /banking or payment site\. Alfred stays off banks and payment sites \(his rule "Stay off bank and payment sites", on unless he switches it off\)/)
     const log = readFileSync(join(s.dir, 'vault-uses.log'), 'utf8')
     assert.match(log, /"cmd":"login","tab":1,"site":"https:\/\/app\.example\.com","result":"signed_in"/)
     assert.match(log, /"refused":"netbanking\.hdfcbank\.com is a banking or payment site/)

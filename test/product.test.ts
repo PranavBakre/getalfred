@@ -16,6 +16,7 @@ import { WELCOME_DUE } from '../src/bridge.ts'
 import { callTool, toolsFor } from '../src/channel.ts'
 import { readProduct } from '../src/lib/product.ts'
 import { selfMsg, startBridge, tick, tmp, until } from './helpers.ts'
+import { ALWAYS_LINE } from '../src/lib/gap-reports.ts'
 
 const FAST = { burstMs: 30, slowMs: 120, steerWaitMs: 80, holdMaxMs: 150, pumpMs: 20, progressMs: 60_000, stopAgainMs: 60_000, boardTickMs: 3_600_000, unknownHoldMs: 150, interruptRetryMs: 100, hardStopSettleMs: 20, verdictWaitMs: 200, talkGapMs: 0, maxQuietLines: 2, remindTickMs: 3_600_000, taskSettleMs: 60 }
 const off = (...fs: Feature[]): KitSettings => ({ ...DEFAULTS, features: { ...DEFAULTS.features, ...Object.fromEntries(fs.map(f => [f, false])) } })
@@ -34,7 +35,7 @@ const WELCOME_1 = `⚛️ Hi Sam! I run on your laptop, but you can talk to me h
 • Build any feature you want`
 const PEOPLE_TONIGHT = "People notes are on. Tonight I'll read your chats once and make a private note on this laptop about each person you talk to. That first read uses part of your Claude plan, more if you have years of chats. Say 'turn off people notes' to stop it."
 const PEOPLE_LATER = "People notes are on. Once I can read your old chats, I'll read them that night once and make a private note on this laptop about each person you talk to. That first read uses part of your Claude plan, more if you have years of chats. Say 'turn off people notes' to stop it."
-const WELCOME_2 = `⚛️ You can send me voice notes, photos, anything.\n\nIn any Claude chat on this laptop, you can also ask Claude to WhatsApp someone. You say yes in that chat, or here from the Claude app. For that I added two small hooks to your Claude Code.\n\n${PEOPLE_TONIGHT}`
+const WELCOME_2 = `⚛️ You can send me voice notes, photos, anything.\n\n${ALWAYS_LINE}\n\nIn any Claude chat on this laptop, you can also ask Claude to WhatsApp someone. You say yes in that chat, or here from the Claude app. For that I added two small hooks to your Claude Code.\n\n${PEOPLE_TONIGHT}`
 
 test('just linked, he says "hi": two messages, word for word, and the hi never costs a model turn', async () => {
   const dir = tmp()
@@ -75,8 +76,8 @@ test('the welcome promises only what is switched on, and works without a name', 
   assert.match(m1!, /• Work on your laptop for you\n/, 'browser off: the first bullet without it')
   assert.doesNotMatch(welcomeMessages('Sam', off('addons'))[0]!, /feature/, 'build your own feature off: no word about it')
   for (const said of ['turn off build any feature', 'turn on build any feature you want']) assert.equal(parseSwitch(said)?.feature, 'addons', 'the welcome\'s own words switch it')
-  assert.equal(m2, `You can send me messages, photos, anything.\n\nIn any Claude chat on this laptop, you can also ask Claude to WhatsApp someone. You say yes in that chat, or here from the Claude app. For that I added two small hooks to your Claude Code.\n\n${PEOPLE_TONIGHT}`)
-  assert.equal(welcomeMessages(null, off('browser', 'agents', 'voice', 'fromClaude', 'people'))[1], 'You can send me messages, photos, anything.', 'message from your Claude off: no word about hooks')
+  assert.equal(m2, `You can send me messages, photos, anything.\n\n${ALWAYS_LINE}\n\nIn any Claude chat on this laptop, you can also ask Claude to WhatsApp someone. You say yes in that chat, or here from the Claude app. For that I added two small hooks to your Claude Code.\n\n${PEOPLE_TONIGHT}`)
+  assert.equal(welcomeMessages(null, off('browser', 'agents', 'voice', 'fromClaude', 'people'))[1], `You can send me messages, photos, anything.\n\n${ALWAYS_LINE}`, 'message from your Claude off: no word about hooks')
   assert.doesNotMatch(welcomeMessages('Sam', off('history'))[1]!, /hooks/, 'it needs old chats too')
   assert.doesNotMatch(welcomeMessages('Sam', off('history'))[0]!, /Message people|brief every morning/, 'both need old chats')
   // fresh-Mac run B: old chats switched on, but this Mac can't read them yet: no promise of messaging or the brief, and
@@ -206,8 +207,9 @@ test('in other words ("stop sending me agent pings"), the assistant switches it 
     assert.equal(readSettings(b.dir).features.agentPings, false)
     assert.equal(b.sock.toSelf().at(-1)!.content.text, '⚛️ Ping me when an agent is done is off.')
     await assert.rejects(callTool(client, 'set_feature', { feature: 'everything', on: false }), /no part called "everything"/)
-    // switching ON is his alone: whatever the session read, it can't turn back on what he switched off
-    await assert.rejects(callTool(client, 'set_feature', { feature: 'agentPings', on: true }), /only he can switch a part on: ask him to type "turn on ping me when an agent is done"/)
+    // switching ON is his alone: the session can only have the bridge ask him (a voice note, other words); nothing turns
+    // on before his own yes (16 Dec 2026: before, it told him to type "turn on X")
+    assert.match(await callTool(client, 'set_feature', { feature: 'agentPings', on: true }), /The bridge will ask him itself, as the last thing he sees, when your turn ends: "Turn on Ping me when an agent is done\? Say yes to turn it on\."/)
     assert.equal(readSettings(b.dir).features.agentPings, false)
     assert.match(await callTool(client, 'settings', {}), /⬜ Ping me when an agent is done/)
     assert.ok(toolsFor(DEFAULTS).some(t => t.name === 'set_feature'))
@@ -384,9 +386,11 @@ test('after an update he gets one line about what is new, once, even across rest
   const dir = tmp()
   writeFileSync(join(dir, 'whats-new.json'), JSON.stringify({ version: '0.1.1', text: "Updated to 0.1.1. What's new:\n• Faster replies" }))
   const a = await startBridge({ dir, deps: { agentTickMs: 0 } })
-  await until(() => a.sock.toSelf().length >= 1)
-  assert.equal(a.sock.toSelf()[0]!.content.text, "⚛️ Updated to 0.1.1. What's new:\n• Faster replies")
-  await a.bridge.stop()
+  try {
+    await until(() => a.sock.toSelf().length >= 1)
+    // a blank line before every bullet on the phone (the owner, 16 Dec 2026: "give one line spacing")
+    assert.equal(a.sock.toSelf()[0]!.content.text, "⚛️ Updated to 0.1.1. What's new:\n\n• Faster replies")
+  } finally { await a.bridge.stop() }
   const b = await startBridge({ dir, deps: { agentTickMs: 0 } })
   try { await tick(200); assert.equal(b.sock.toSelf().length, 0, 'not again') } finally { await b.bridge.stop() }
 })

@@ -8,6 +8,7 @@
 
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { RULE_DEFAULTS, RULE_NAMES, type Rule } from './rules.ts'
 
 export const SETTINGS_FILE = 'kit-settings.json'
 /** the label of the seeded daily task (scripts/heads-up.ts sets it; the bridge leaves it alone while headsUp is off) */
@@ -44,7 +45,7 @@ export const ALL_ON_RELEASE = '0.7.0'
 export const FEATURES = {
   talker: 'quick talker: a fast model answers "hey", "done?" and "on it" while the session works; "stop" works at once',
   reactions: 'reactions: 👀 on every message at once, then a fitting emoji',
-  sendChecks: 'send checks: messages, files, reactions and mark-read for other people, timed sends, and group admin (admins, members, name, description, leaving, the invite link), each on his one yes',
+  sendChecks: 'send checks: messages, files of every kind, forwards, reactions and mark-read for other people, timed sends, group admin (admins, members, name, description, leaving, the invite link) and every other WhatsApp action (polls, events, locations, contact cards, his status, profile and privacy, communities, channels), each on his one yes',
   groupIntro: 'group intro: a new WhatsApp group with the people he names (him as its admin) and its first messages, made on his one yes, for introductions (needs send checks)',
   tidy: 'chat tidy-up: quote-replies and forwards (each on his one yes, like any message), and archiving, muting and pinning his own chats',
   reminders: 'reminders and timed tasks',
@@ -170,6 +171,12 @@ export type KitSettings = {
   /** the session (thinker) */
   model: string
   effort: string
+  /**
+   * His rules (src/lib/rules.ts): true = Alfred asks first / stays out, as it always did. Kept in this file since 0.10.0;
+   * an older version drops the field when it saves, which reads as every rule on (Alfred asks again: the safe side),
+   * and src/lib/your-changes.ts puts his own choice back at the next start of a version that knows them.
+   */
+  rules: Record<Rule, boolean>
 }
 
 /**
@@ -200,6 +207,7 @@ export const DEFAULTS: KitSettings = {
   replyPrefix: '⚛️ ',
   model: 'sonnet',
   effort: 'medium',
+  rules: { ...RULE_DEFAULTS },
 }
 
 const MODEL_RE = /^[A-Za-z0-9._-]+(\[[A-Za-z0-9]+\])?$/
@@ -210,14 +218,20 @@ export function normalize(raw: unknown): KitSettings {
   const j = (raw && typeof raw === 'object' ? raw : {}) as any
   const f = { ...DEFAULTS.features }
   for (const n of FEATURE_NAMES) if (typeof j.features?.[n] === 'boolean') f[n] = j.features[n]
+  const rules = { ...DEFAULTS.rules }
+  for (const r of RULE_NAMES) if (typeof j.rules?.[r] === 'boolean') rules[r] = j.rules[r]
   return {
     version: SETTINGS_VERSION,
     features: f,
     replyPrefix: typeof j.replyPrefix === 'string' && j.replyPrefix.length <= 16 && !/[\n\r]/.test(j.replyPrefix) ? j.replyPrefix : DEFAULTS.replyPrefix,
     model: typeof j.model === 'string' && MODEL_RE.test(j.model) ? j.model : DEFAULTS.model,
     effort: typeof j.effort === 'string' && EFFORT_RE.test(j.effort) ? j.effort : DEFAULTS.effort,
+    rules,
   }
 }
+
+/** A rule of his (src/lib/rules.ts): true = Alfred asks first / stays out. Every rule is on unless he switched it off. */
+export const ruleOn = (s: KitSettings, r: Rule): boolean => s.rules?.[r] !== false
 
 export function readSettings(stateDir: string): KitSettings {
   const p = join(stateDir, SETTINGS_FILE)
@@ -351,7 +365,9 @@ export const CODE_VERSION: string = (() => {
 /** A short stamp of everything the session's start depends on: a session started with another stamp is out of date. */
 export function sessionTag(s: KitSettings, version = CODE_VERSION, addons = ''): string {
   // `addons`: the stamp of the add-ons that are on (src/lib/addons.ts); empty = none, which keeps older stamps the same
-  const text = JSON.stringify([FEATURE_NAMES.map(f => isOn(s, f) ? 1 : 0), s.replyPrefix, version, ...(addons ? [addons] : [])])
+  // his rules that are off (none = nothing added, so stamps from before rules existed stay the same)
+  const off = RULE_NAMES.filter(r => !ruleOn(s, r)).join(',')
+  const text = JSON.stringify([FEATURE_NAMES.map(f => isOn(s, f) ? 1 : 0), s.replyPrefix, version, ...(addons ? [addons] : []), ...(off ? [`rules-off:${off}`] : [])])
   let h = 0x811c9dc5
   for (const ch of text) { h ^= ch.codePointAt(0)!; h = Math.imul(h, 16777619) >>> 0 }
   return h.toString(16).padStart(8, '0').slice(0, 6)
@@ -360,19 +376,26 @@ export function sessionTag(s: KitSettings, version = CODE_VERSION, addons = ''):
 /**
  * home/CLAUDE.md from home/CLAUDE.template.md: the lines between `<!-- feature: NAME -->` and
  * `<!-- /feature -->` stay only when NAME is on (`!NAME` = only when it is off, `A+B` = both on).
+ * `rule.NAME` is one of his rules (src/lib/rules.ts): on = Alfred asks first, as always; `!rule.NAME` = he switched it off.
  * Blocks may sit inside each other; each marker is a line of its own.
  */
 export function renderRules(template: string, s: KitSettings): string {
   const keep = (expr: string) => expr.split('+').every(part => {
     const neg = part.startsWith('!')
-    const name = part.replace(/^!/, '') as Feature
+    const raw = part.replace(/^!/, '')
+    if (raw.startsWith('rule.')) {
+      const r = raw.slice(5) as Rule
+      if (!RULE_NAMES.includes(r)) throw new Error(`unknown rule in the rules template: ${r}`)
+      return neg ? !ruleOn(s, r) : ruleOn(s, r)
+    }
+    const name = raw as Feature
     if (!FEATURE_NAMES.includes(name)) throw new Error(`unknown feature in the rules template: ${name}`)
     return neg ? !isOn(s, name) : isOn(s, name)
   })
   const lines: string[] = []
   const stack: boolean[] = []
   for (const line of template.split('\n')) {
-    const open = line.match(/^\s*<!-- feature: ([!A-Za-z0-9+]+) -->\s*$/)
+    const open = line.match(/^\s*<!-- feature: ([!A-Za-z0-9+.]+) -->\s*$/)
     if (open) { stack.push(keep(open[1]!)); continue }
     if (/^\s*<!-- \/feature -->\s*$/.test(line)) {
       if (!stack.length) throw new Error('the rules template closes a feature block it never opened')

@@ -29,6 +29,7 @@ import { createRequire } from 'node:module'
 import { BROWSER_FILES, LOGIN_MINUTES, type AskNote, type LoginsNote, answering, browsersPath, chromeArgs, chromeCookiesPath, chromeMajor, chromeProfiles, connect, pickProfile,
   findChrome, imported, logAction, readChromeCookies, readNote, removeBanking, setCookies, siteCount, summary, watch, writeNote } from '../src/lib/agent-chrome.ts'
 import { CONFIG_FILE_PATH, KIT_DIR, STANDIN, STATE_DIR, isMain } from '../src/lib/paths.ts'
+import { readSettings, ruleOn } from '../src/lib/features.ts'
 import { PRODUCT } from '../src/lib/product.ts'
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
@@ -261,7 +262,8 @@ async function importLogins(s: S, wanted?: string): Promise<number> {
   const pw = await chromePassword()
   if (cancelled) { cdp.close(); return out({ ok: false, error: 'cancelled' }, 9) }
   if (!pw.ok) { cdp.close(); return out({ ok: false, error: pw.error }, pw.error === 'timeout' ? 3 : pw.error === 'no-key' ? 4 : 2) }
-  const read = await readChromeCookies(db, pw.password)
+  // his rule "Stay off bank and payment sites" (on unless he switched it off): their logins stay out
+  const read = await readChromeCookies(db, pw.password, undefined, { keepMoney: !ruleOn(readSettings(s.state), 'moneySites') })
   if (cancelled) { cdp.close(); return out({ ok: false, error: 'cancelled' }, 9) }
   const res = await setCookies(cdp, read.cookies)
   cdp.close()

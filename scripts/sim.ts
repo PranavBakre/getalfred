@@ -4,6 +4,7 @@
 //   node scripts/sim.ts <stateDir> <port> [--talker] [--tmux <session name>] [--history <sqlite copy>]
 //     bridge on <port>, control on <port>+1 (loopback, sim only):
 //       POST /say {text}        type a message as him
+//       POST /voice {words}     a voice note from him; the stand-in "hears" exactly these words (no audio, no model)
 //       GET  /sent              everything the bridge "sent" (texts and reactions), with times
 //       GET  /board             the job board as the talker sees it
 //       GET  /groups            the groups made (group intro)
@@ -102,6 +103,10 @@ if (flags.includes('--mac-standin')) {
     },
   })
 }
+// voice notes: the stand-in hears exactly what POST /voice says (no audio is made and no speech model runs)
+let heardNext = ''
+deps.downloadMedia = async () => Buffer.from('stand-in voice note')
+deps.transcribe = async () => heardNext || null
 const bridge = new Bridge(deps)
 await bridge.listen()
 await bridge.connect()
@@ -118,6 +123,14 @@ createServer(async (req, res) => {
       const text = String(JSON.parse(s).text ?? '')
       const id = `SIM${Date.now()}_${++n}`
       void bridge.onUpsert({ messages: [selfMsg(id, text)], type: 'notify' })
+      return send(200, { id, at: Date.now() })
+    }
+    if (req.method === 'POST' && req.url === '/voice') {
+      let s = ''
+      for await (const c of req) s += c
+      heardNext = String(JSON.parse(s).words ?? '')
+      const id = `SIMVOICE${Date.now()}_${++n}`
+      void bridge.onUpsert({ messages: [selfMsg(id, '', { message: { audioMessage: { ptt: true, mimetype: 'audio/ogg; codecs=opus', seconds: 4 } } })], type: 'notify' })
       return send(200, { id, at: Date.now() })
     }
     if (req.method === 'POST' && req.url === '/from') {
@@ -142,6 +155,9 @@ createServer(async (req, res) => {
             : s.content.forward ? { forwarded: s.content.forward.message?.conversation ?? '' }
               : { text: s.content.text ?? s.content.caption ?? (s.content.document || s.content.image ? `[file ${s.content.fileName ?? 'photo'}]` : '[file]') }),
           ...(s.opts?.quoted ? { quoting: s.opts.quoted.key?.id } : {}),
+          // what kind of WhatsApp message it was (a photo, a voice note, a poll, a location...), and a poll's words
+          kind: Object.keys(s.content).filter(k => !['text', 'caption', 'mimetype', 'fileName', 'contextInfo', 'mentions'].includes(k)).join(',') || 'text',
+          ...(s.content.poll ? { poll: { name: s.content.poll.name, values: s.content.poll.values } } : {}),
         })),
         // his own chat list (archive, mute, pin): nobody else sees these
         ...sock.chatMods.map(m => ({ at: null, chatModify: m.mod, chat: m.jid })),

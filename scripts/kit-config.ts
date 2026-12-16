@@ -288,7 +288,9 @@ ${log(component === 'bridge' ? 'bridge.log' : 'session.log')}
 export const SIDE_RULES: [Feature, string][] = [
   ['eaMode', 'ea-prompt.md'], ['memory', 'learning.md'],
   ['sendChecks', 'groups.md'], ['headsUp', 'brief-areas.md'], ['people', 'people-notes.md'], ['talkForMe', 'talk-for-me.md'],
-  ['addons', 'addons.md'], ['freshChat', 'notebook.md'],
+  ['addons', 'addons.md'], ['freshChat', 'notebook.md'], ['vault', 'vault-rules.md'],
+  // files, forwards and every other WhatsApp action, and lookups (16 Dec 2026, from the owner's own assistant)
+  ['sendChecks', 'whatsapp-actions.md'],
 ]
 /** The product's words in the rules that differ per Mac: the add-ons folder and the add-on check command. */
 export const fillRules = (text: string, addonsDir: string, addonCheck: string): string => text.replaceAll('{{ADDONS_DIR}}', addonsDir).replaceAll('{{ADDON_CHECK}}', addonCheck)

@@ -492,6 +492,21 @@ export class History {
     }))
   }
 
+  /**
+   * Every name in his WhatsApp: chat names, group members' saved and first names, and the names people set for
+   * themselves. Only for the gap line's name guard (src/lib/gap-reports.ts): never shown or sent anywhere.
+   */
+  allNames(): string[] {
+    const db = this.open()
+    const out: string[] = []
+    const take = (sql: string) => { try { for (const r of db.prepare(sql).all() as any[]) if (r.n) out.push(String(r.n)) } catch { /* a column or table this WhatsApp for Mac lacks */ } }
+    take('SELECT ZPARTNERNAME n FROM ZWACHATSESSION WHERE ZPARTNERNAME IS NOT NULL')
+    take('SELECT ZCONTACTNAME n FROM ZWAGROUPMEMBER WHERE ZCONTACTNAME IS NOT NULL')
+    take('SELECT ZFIRSTNAME n FROM ZWAGROUPMEMBER WHERE ZFIRSTNAME IS NOT NULL')
+    take('SELECT ZPUSHNAME n FROM ZWAPROFILEPUSHNAME WHERE ZPUSHNAME IS NOT NULL')
+    return out
+  }
+
   /** The bridge tells History who he is, so "me" finds his own chat on any Mac. */
   setSelf(jids: () => string[]): void { this.selfJids = jids }
 
@@ -724,7 +739,7 @@ export class History {
    * is downloaded over the bridge's own WhatsApp link with the key the Mac keeps for it (fetchMissing).
    * Voice notes come with a transcript made on this Mac.
    */
-  async media(msgRef: string, o: { fetch?: boolean } = {}): Promise<MediaResult> {
+  async media(msgRef: string, o: { fetch?: boolean; transcribe?: boolean } = {}): Promise<MediaResult> {
     const pk = Number(msgRef.trim().replace(/^m/, ''))
     const r = (Number.isInteger(pk) ? this.open().prepare(`
       SELECT m.ZMESSAGETYPE type, mi.ZMEDIALOCALPATH path, mi.ZTITLE title
@@ -740,7 +755,8 @@ export class History {
     const path = rel ? await this.copyFromMac(rel, kind, msgRef, pk, o.fetch !== false) : await this.fetchMissing(pk, kind, msgRef)
     const out: MediaResult = { ref: `m${pk}`, kind, path }
     if (r.title) out.title = String(r.title)
-    if (kind === 'voice note') {
+    // (a voice note being forwarded needs no transcript: `transcribe: false`)
+    if (kind === 'voice note' && o.transcribe !== false) {
       const cached = path + '.txt'
       if (existsSync(cached)) out.transcript = readFileSync(cached, 'utf8')
       else {
@@ -895,10 +911,10 @@ export class History {
   }
 
   /** What a reaction needs to point at a message. */
-  messageKey(msgRef: string): { chat: ResolvedChat; key: { remoteJid: string; id: string; fromMe: boolean; participant?: string }; text: string; type?: number; media?: string } {
+  messageKey(msgRef: string): { chat: ResolvedChat; key: { remoteJid: string; id: string; fromMe: boolean; participant?: string }; text: string; type?: number; media?: string; ts?: number } {
     const db = this.open()
     const r = db.prepare(`
-      SELECT m.ZSTANZAID id, m.ZISFROMME fromMe, m.ZTEXT text, m.ZMESSAGETYPE type, s.Z_PK chatPk, gm.ZMEMBERJID participant
+      SELECT m.ZSTANZAID id, m.ZISFROMME fromMe, m.ZTEXT text, m.ZMESSAGETYPE type, s.Z_PK chatPk, gm.ZMEMBERJID participant, m.ZMESSAGEDATE date
       FROM ZWAMESSAGE m JOIN ZWACHATSESSION s ON s.Z_PK = m.ZCHATSESSION
       LEFT JOIN ZWAGROUPMEMBER gm ON gm.Z_PK = m.ZGROUPMEMBER
       WHERE m.Z_PK = ?`).get(Number(msgRef.replace(/^m/, ''))) as any
@@ -912,7 +928,17 @@ export class History {
       key.participant = r.participant
     }
     const media = MEDIA_KIND[Number(r.type)]
-    return { chat, key, text: r.text ?? '', type: Number(r.type), ...(media ? { media } : {}) }
+    // ts (unix s): when it was sent (WhatsApp lets his own message be edited for 15 minutes, deleted for everyone for about two days)
+    return { chat, key, text: r.text ?? '', type: Number(r.type), ...(media ? { media } : {}), ...(r.date != null ? { ts: Math.round(Number(r.date) + APPLE_EPOCH) } : {}) }
+  }
+
+  /** His chat with this WhatsApp id (a person's phone number or private id, or a group), or null: names people the way he knows them. */
+  chatByJid(jid: string): ResolvedChat | null {
+    const bare = String(jid ?? '').replace(/:\d+(?=@)/, '')
+    if (!/^[\w.-]+@(s\.whatsapp\.net|lid|g\.us)$/.test(bare)) return null
+    const r = this.open().prepare(`SELECT Z_PK pk, ZPARTNERNAME name, ZCONTACTJID jid FROM ZWACHATSESSION
+      WHERE ZCONTACTJID = ? AND ZSESSIONTYPE IN ${CHAT_TYPES} AND COALESCE(ZREMOVED,0)=0 ORDER BY ZLASTMESSAGEDATE DESC LIMIT 1`).get(bare) as any
+    return r ? { ref: `c${r.pk}`, name: String(r.name ?? ''), jid: String(r.jid), isGroup: String(r.jid).endsWith('@g.us') } : null
   }
 
   /**

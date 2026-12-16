@@ -6,5 +6,6 @@
   "tagline": "The most powerful personal assistant on your phone, on WhatsApp. Runs on your Mac: you message yourself, and your Mac does the work.",
   "formerly": "genie",
   "setup": "https://udayan.co/alfred/setup",
-  "source": "https://github.com/udayanwalvekar/getalfred"
+  "source": "https://github.com/udayanwalvekar/getalfred",
+  "gapReports": "https://alfred-gaps.vercel.app/api/gap"
 }

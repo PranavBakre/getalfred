@@ -33,7 +33,7 @@ A task: `id` (lowercase, dashes), `label` (40), `repeat` = hourly / daily / week
 An add-on must have at least one of rules, skills or tasks.
 
 ## What happens with each part while it is on
-- **rules.md** is added to the session's CLAUDE.md under "Your add-ons", after the assistant's own rules; where they differ, the assistant's own win (send checks, the person's yes, builds through a helper).
+- **rules.md** is added to the session's CLAUDE.md under "Your add-ons", after the assistant's own rules; where they differ, the assistant's own win (send checks, the person's yes, builds through a helper). What the assistant asks the person first is one of the person's own rules (they type "rules"; 0.10.0), changed only by their words or their yes, never by an add-on.
 - **skills** are copied into the session's skills folder as `addon-<name>-<skill>`.
 - **tasks** become repeating scheduled tasks in the bridge's reminder list, labelled `addon:<name>:<id>`; turning the add-on off or removing it takes them out.
 - **connections** are the person's own Claude Code connections: the session already has them; nothing is connected by the add-on.

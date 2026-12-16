@@ -1,0 +1,9 @@
+{
+  "name": "alfred-gap-reports",
+  "private": true,
+  "type": "module",
+  "description": "Where an Alfred install's gap report lands: one short line about something Alfred could not do, sent only after the person said yes (see README.md).",
+  "scripts": { "test": "node --test test.mjs" },
+  "dependencies": { "@vercel/blob": "2.9.0" },
+  "engines": { "node": ">=20" }
+}

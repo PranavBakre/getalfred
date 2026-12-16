@@ -110,7 +110,7 @@ test('a file for someone: he sees its name and size, it goes on his one yes; a f
     assert.equal(f.content.document.length, 3000)
     // changed after the check was shown: not sent, and he is told why
     const p2 = join(dir, 'photo.jpg')
-    writeFileSync(p2, Buffer.alloc(500, 2))
+    writeFileSync(p2, Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(497, 2)])) // a real photo's first bytes: it goes as a photo (16 Dec 2026: anything else goes as a file)
     const d2 = await http('POST', '/drafts', { items: [{ to: 'Lena Ortiz', file: p2 }] })
     assert.match(d2.body.preview, /\*To Lena Ortiz\* · a file\n📎 photo\.jpg \(1 KB\) · from \S+\n\nSay \*yes\* to send it\./)
     // swapped after he saw it (same size and time, then a link to something else): what he saw is what goes
@@ -118,7 +118,7 @@ test('a file for someone: he sees its name and size, it goes on his one yes; a f
     rmSync(p2); symlinkSync(join(dir, 'other.bin'), p2)
     yes(sock, 'Y4')
     await until(() => sock.toOthers().length === 3)
-    assert.equal(sock.toOthers()[2].content.image[0], 2, 'the bytes he was shown, not the swapped file')
+    assert.equal(sock.toOthers()[2].content.image[3], 2, 'the bytes he was shown, not the swapped file')
     // a hard link (a second name for, say, a login file) is refused; so is a relative path
     linkSync(join(dir, 'other.bin'), join(dir, 'innocent.pdf'))
     const hard = await http('POST', '/drafts', { items: [{ to: 'Lena Ortiz', file: join(dir, 'innocent.pdf') }] })

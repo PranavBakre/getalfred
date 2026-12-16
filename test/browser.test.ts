@@ -199,6 +199,8 @@ const toSelf = (sock: any): string[] => sock.toSelf().map((m: any) => String(m.c
 const WHATSNEW = readFileSync(new URL('../WHATSNEW.md', import.meta.url), 'utf8')
 const newsOf = (v: string) => `Updated to ${v}. What's new:\n` + (WHATSNEW.split(/\n(?=## )/).find(s => s.startsWith(`## ${v}\n`)) ?? '').split('\n').slice(1).filter(l => l.trim()).map(l => l.replace(/^[-*] /, '• ')).slice(0, 4).join('\n')
 const NEWS = newsOf(ALL_ON_RELEASE)
+// what the phone shows: the bridge puts a blank line before every bullet (owner, 16 Dec 2026: "give one line spacing")
+const phone = (t: string) => t.replace(/\n+(?=• )/g, '\n\n')
 const afterUpdate = (dir: string, deps: Record<string, unknown> = {}) =>
   startBridge({ dir, deps: { agentTickMs: 0, features: readSettings(dir), allOn: allOnDue(dir, true), historyReady: () => true, ...deps } })
 const updatedTo = (dir: string, version = ALL_ON_RELEASE, text = NEWS) => writeFileSync(join(dir, 'whats-new.json'), JSON.stringify({ version, text }))
@@ -226,7 +228,7 @@ test('an install from before 0.7.0: one WhatsApp message carries both; his "yes"
   try {
     await until(() => toSelf(c.sock).length >= 1)
     await tick(200)
-    assert.deepEqual(toSelf(c.sock), [NEWS], 'one message, nothing more (the bridge\'s own late line does not come too)')
+    assert.deepEqual(toSelf(c.sock), [phone(NEWS)], 'one message, nothing more (the bridge\'s own late line does not come too)')
     assert.ok(readAsk(dir).askedAt)
     c.sock.emit('messages.upsert', { type: 'notify', messages: [selfMsg('Y1', 'Yes please')] })
     await until(() => toSelf(c.sock).length >= 3)
@@ -283,7 +285,7 @@ test('the logins line goes only where it fits: not without Chrome, not with the 
     try {
       await until(() => toSelf(c.sock).length >= 1)
       await tick(200)
-      assert.deepEqual(toSelf(c.sock), [`Updated to 0.7.0. What's new:\n• ${allOnLine()}`], what)
+      assert.deepEqual(toSelf(c.sock), [phone(`Updated to 0.7.0. What's new:\n• ${allOnLine()}`)], what)
       assert.equal(readAsk(dir).askedAt, undefined, what)
     } finally { await c.bridge.stop() }
   }
@@ -298,7 +300,7 @@ test('the logins line goes only where it fits: not without Chrome, not with the 
   try {
     await until(() => toSelf(c.sock).length >= 1)
     await tick(200)
-    assert.deepEqual(toSelf(c.sock), [`Updated to 0.7.0. What's new:\n• ${browserAskLine()}`])
+    assert.deepEqual(toSelf(c.sock), [phone(`Updated to 0.7.0. What's new:\n• ${browserAskLine()}`)])
   } finally { await c.bridge.stop() }
 })
 
@@ -312,7 +314,7 @@ test('an install that skips 0.7.0 still hears both, once, in one message from th
   try {
     await until(() => toSelf(c.sock).length >= 2)
     await tick(200)
-    assert.deepEqual(toSelf(c.sock), ["Updated to 9.9.9. What's new:\n• A small fix so WhatsApp works every time.", `${allOnLine()}\n\n${browserAskLine()}`])
+    assert.deepEqual(toSelf(c.sock), [phone("Updated to 9.9.9. What's new:\n• A small fix so WhatsApp works every time."), `${allOnLine()}\n\n${browserAskLine()}`])
     c.sock.emit('messages.upsert', { type: 'notify', messages: [selfMsg('Y1', 'yes')] })
     await until(() => b.calls.length > 0)
     assert.deepEqual(b.calls, ['import'])
@@ -427,7 +429,7 @@ test('his words answer the ask even before it is put: "forget my logins" first, 
   try {
     await until(() => toSelf(c.sock).length >= 1)
     await tick(200)
-    assert.deepEqual(toSelf(c.sock), [`Updated to 0.7.0. What's new:\n• ${allOnLine()}`], 'only the switch-on line')
+    assert.deepEqual(toSelf(c.sock), [phone(`Updated to 0.7.0. What's new:\n• ${allOnLine()}`)], 'only the switch-on line')
   } finally { await c.bridge.stop() }
 })
 

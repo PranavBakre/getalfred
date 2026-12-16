@@ -154,7 +154,7 @@ export const chromeKey = (password: string): Buffer => pbkdf2Sync(password, 'sal
  * Every cookie in a Chrome Cookies database, decrypted with `password`, as CDP Storage.setCookies takes them. Never
  * banking or money sites, never expired or partitioned ones. The database is read from a copy (Chrome keeps it open).
  */
-export async function readChromeCookies(db: string, password: string, nowS = Date.now() / 1000): Promise<ReadCookies> {
+export async function readChromeCookies(db: string, password: string, nowS = Date.now() / 1000, o: { keepMoney?: boolean } = {}): Promise<ReadCookies> {
   const { DatabaseSync } = await import('node:sqlite')
   const dir = mkdtempSync(join(tmpdir(), 'alfred-cookies-'))
   let rows: any[], ver: number
@@ -177,7 +177,8 @@ export async function readChromeCookies(db: string, password: string, nowS = Dat
   for (const r of rows) {
     const host = String(r.host_key)
     if (r.top_frame_site_key) { skipped++; continue }
-    if (isBanking(host)) { banking++; bankingSites.add(host.replace(/^\./, '')); continue }
+    // his rule "Stay off bank and payment sites" (src/lib/rules.ts): on unless he switched it off
+    if (!o.keepMoney && isBanking(host)) { banking++; bankingSites.add(host.replace(/^\./, '')); continue }
     let value = String(r.value ?? '')
     const enc = Buffer.from(r.encrypted_value ?? [])
     if (!value && enc.length > 3 && enc.subarray(0, 3).toString() === 'v10') {
@@ -362,7 +363,7 @@ export const imported = (stateDir: string): boolean => !!readNote<LoginsNote>(st
  * A sign-in page he asked for, made safe: https only, a real host on the internet (never this Mac or its
  * network: the bridge, the browser's own port), never a banking or money site. A bare "linkedin.com" gets https://.
  */
-export function signInUrl(raw: string): { url: string; host: string } | { error: string } {
+export function signInUrl(raw: string, o: { allowMoney?: boolean } = {}): { url: string; host: string } | { error: string } {
   let s = String(raw ?? '').trim()
   if (!s) return { error: 'no site given' }
   if (!/^[a-z][a-z0-9+.-]*:/i.test(s)) s = `https://${s}`
@@ -372,6 +373,6 @@ export function signInUrl(raw: string): { url: string; host: string } | { error:
   if (u.username || u.password) return { error: 'a web address with a name or password in it is refused' }
   const host = u.hostname.toLowerCase().replace(/\.$/, '')
   if (!host.includes('.') || /(^|\.)(localhost|local|internal|lan|home|arpa|test|invalid)$/.test(host) || /^\[|^\d+\.\d+\.\d+\.\d+$/.test(host)) return { error: 'only a site on the internet, by its name (like linkedin.com)' }
-  if (isBanking(host)) return { error: 'banking and payment sites stay out of this browser: no sign-in window for them' }
+  if (!o.allowMoney && isBanking(host)) return { error: 'banking and payment sites stay out of this browser: no sign-in window for them (his rule "Stay off bank and payment sites"; he can switch it off)' }
   return { url: u.toString(), host }
 }

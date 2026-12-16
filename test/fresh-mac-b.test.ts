@@ -15,6 +15,8 @@ import { selfMsg, startBridge, tick, tmp, until } from './helpers.ts'
 
 const REPO = new URL('..', import.meta.url).pathname
 const TEMPLATE = readFileSync(join(REPO, 'home', 'CLAUDE.template.md'), 'utf8')
+// Vault's how-to, read at a login wall (CLAUDE.md names it; moved there 16 Dec 2026 to keep CLAUDE.md under 40k)
+const VAULT_RULES = readFileSync(join(REPO, 'home', 'vault-rules.template.md'), 'utf8')
 const off = (...fs: string[]): KitSettings => ({ ...DEFAULTS, features: { ...DEFAULTS.features, ...Object.fromEntries(fs.map(f => [f, false])) } })
 const vault = (o: { installed?: boolean; fits?: boolean | string; admin?: boolean } = {}) => ({
   installed: () => o.installed ?? false,
@@ -41,7 +43,8 @@ test('1: the rules put Vault\'s call before the sign-in window, every time, and 
   assert.doesNotMatch(on, /Offer the window when Vault can't help/)
   // Vault's own section says the same call, with what to pass, and stands without the browser
   const noBrowser = renderRules(TEMPLATE, off('browser'))
-  assert.match(noBrowser, /\*\*A login wall\*\* \(no signed-in session for that site, browser or not\): `vault` cmd offer first \(url, reason login, job = his ask in a few words\), from your own turn/)
+  assert.match(noBrowser, /At a login wall, a one-time code, or anything about Vault: read `vault-rules\.md` in this folder first/)
+  assert.match(renderRules(VAULT_RULES, off('browser')), /\*\*A login wall\*\* \(no signed-in session for that site, browser or not\): `vault` cmd offer first \(url, reason login, job = his ask in a few words\), from your own turn/)
   assert.doesNotMatch(noBrowser, /A sign-in page you or a helper reached/, 'the browser bullet is not there without the browser')
   // Vault off: not a word about it, and the window is the way
   const noVault = renderRules(TEMPLATE, off('vault'))

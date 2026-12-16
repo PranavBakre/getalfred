@@ -29,19 +29,25 @@ import { type Route, type Talk, type TalkOut, claimsSend, isStop } from './lib/t
 import { ReminderError, Reminders, lastRound, parseAt, renderReminders, repeatWords, sayWhen } from './lib/reminders.ts'
 import { History, HistoryError, type MediaFetch } from './lib/history.ts'
 import {
-  BRIDGE_MARK, CLAIM_MS, DraftError, PASSED_MS, SEEN_MS, SEND_MARK, TERMINAL_SESSION, WAIT_MS, WHICH_MS, approveTerminal, buildItems, buildOptions,
+  BRIDGE_MARK, CLAIM_MS, DraftError, PASSED_MS, namedIn, SEEN_MS, SEND_MARK, TERMINAL_SESSION, WAIT_MS, WHICH_MS, approveTerminal, buildItems, buildOptions,
   cancelScheduled, claimNew, claimWaiting, createDraft, executeDraft, lapse, namesOf, plain, readAnswer, readTerminalAnswer, renderPreview, renderReport, terminalClaim,
   renderScheduled, renderTerminal, renderWhich, sameWaiting, exactKey, summaryOf, terminalOrigin, waitingChecks, wordsOf, isPhone, isTerminal, phoneOrigin,
-  isGroupChange, type Ctx, type ManageItem, type ManageOutcome, type Outcome, type Sender, type Unclaimed, type Which,
+  isGroupChange, type Ctx, type ManageItem, type ManageOutcome, type Outcome, type Sender, type Unclaimed, type Which, expandItems, fileKey,
 } from './lib/drafts.ts'
+import { ActionError, type ActionItem, type Person, type Prepared as ActionPrepared, actionFile, atOnce, channelCode, inviteCode, runAction } from './lib/wa-actions.ts'
+import { READS, READ_NAMES, Refs } from './lib/wa-reads.ts'
+import { FileError, type GuardCtx, KIND_WORD, fileContent, fileProblem, kindFor, kindOf, mimeOf, readWhole, refusedPath, sameAsShown, sha256 } from './lib/wa-files.ts'
 import { lastActivity } from './lib/idle.ts'
 import { handedOverSeqs, queueState } from './lib/watchdog.ts'
 import { type NoAnswerState, decideNoAnswer, nudgeNote, stillWorkingLine } from './lib/no-answer.ts'
 import { CLAUDE_BIN, ClaudeAuth, TOKEN_FILE, makePicker, type Picker } from './lib/reactpick.ts'
 import { ccdState } from './lib/ccd.ts'
-import { CLAUDE_CONFIG_DIR, CONFIG_FILE_PATH, isMain, KIT_DIR, PORT, STANDIN, STATE_DIR, TMUX_NAME } from './lib/paths.ts'
-import { type AllOn, CHAT_LABELS, DEFAULTS, type Feature, FEATURE_NAMES, HEADS_UP_LABEL, type KitSettings, allOnDue, allOnLine, commitAllOn, isEaTask, isOn, isSettingsAsk, markAllOnTold, parseSwitch, readAllOn, readSettings, writeSettings } from './lib/features.ts'
-import { firstName, isGreeting, settingsText, switchedText, welcomeMessages } from './lib/onboarding.ts'
+import { CLAUDE_CONFIG_DIR, CONFIG_FILE_PATH, HOME_DIR, isMain, KIT_DIR, PORT, STANDIN, STATE_DIR, TMUX_NAME } from './lib/paths.ts'
+import { type AllOn, CHAT_LABELS, CODE_VERSION, DEFAULTS, type Feature, FEATURE_NAMES, HEADS_UP_LABEL, type KitSettings, allOnDue, allOnLine, commitAllOn, isEaTask, isOn, isSettingsAsk, markAllOnTold, parseSwitch, readAllOn, readSettings, ruleOn, writeSettings } from './lib/features.ts'
+import { RULE_NAMES, type Rule, isRulesAsk, parseRule, ruleAskText, ruleChangedText, ruleLabel, ruleNamed, rulesText } from './lib/rules.ts'
+import { type How, type Offer, afterUpdate, keptText, labelOfKey, openOffers, parseTakeNew, readLedger, recordChoice, tookNew, withValue } from './lib/your-changes.ts'
+import { SPAM_WINDOW_MS, coldRefusal } from './lib/spam.ts'
+import { firstName, isGreeting, labelOf, settingsText, switchedText, welcomeMessages } from './lib/onboarding.ts'
 import { type Blocked, blockedParts } from './lib/can-work.ts'
 import { type Agent, type AgentKind, type AgentSources, AgentWatcher, codexAnswer, isAgentsAsk, listAgents, oneLine, renderAgents } from './lib/agents.ts'
 import { A2AAgents, A2AError, cleanWords, secretProblem } from './lib/a2a.ts'
@@ -65,6 +71,7 @@ import { AWAKE_OFF, AWAKE_ON, AWAY_FOR_LOGINS, KEEP_AWAKE_FILE, KeepAwake, WHATS
 import { VOICE_NOT_READY, VOICE_READY, transcribe, voiceReady } from './lib/transcribe.ts'
 import { type BlockedKind, type BridgeSpell, blockedLine, readSpell, stillLine, writeSpell } from './lib/claude-blocked.ts'
 import { LAPTOP_TAG, LaptopAsks, askAnswer, closedText, laptopWords, notNowText, openText } from './lib/laptop-asks.ts'
+import { GapReports, type GapKind, REFUSED_LINE, RIDE_MS, TOLD_LINE, UNSURE_LINE, abuseLine, capitalised, cleanLine, lineProblem, nameParts, postReport } from './lib/gap-reports.ts'
 import { MAX_MINUTES as TALK_MAX_MINUTES, TalkError, TalkForMe, type TalkCommand, type TalkWindow, parseTalkCommand, renderWindow, replyProblem } from './lib/talkforme.ts'
 
 export { STATE_DIR }
@@ -90,6 +97,12 @@ const MAX_PICKS_IN_FLIGHT = 3
 const REQUEST_DEADLINE_MS = 75_000
 /** get_media may copy, then download a file WhatsApp on this Mac never downloaded, then transcribe a voice note (the channel waits 240 s) */
 const MEDIA_DEADLINE_MS = 230_000
+/**
+ * A send check with files puts each file in his chat before its words, which can take minutes for a big video: its own
+ * deadline, and the words never go up once the session's request is over (the owner's assistant, 16 Dec 2026: a slow
+ * upload hit the 75 s limit, the session was told it failed, and the check still arrived).
+ */
+export const DRAFTS_DEADLINE_MS = 240_000
 const SLOW_REQUEST_MS = 5_000
 const STALL_LOG_MS = 2_000
 const FILE_READ_TIMEOUT_MS = 30_000
@@ -105,6 +118,8 @@ export const GREETING_LINE = "Hey! What's up?"
 const SECOND_GREETING_MS = 60_000
 /** copies of files shown in send checks are kept this long; a check with a file can't be set further ahead */
 export const OUTBOX_KEEP_MS = 8 * 24 * 3600_000
+/** what a forwarded message's file goes as (WhatsApp on the Mac's kind -> src/lib/wa-files.ts FileKind) */
+const FORWARD_KIND: Record<string, string> = { image: 'image', video: 'video', gif: 'gif', document: 'document', 'voice note': 'voice', sticker: 'sticker' }
 /** the session has just read this chat: for this long it counts as "the chat being talked about" */
 const READ_RECENT_MS = 30 * 60_000
 /** what the session is told after every line the bridge itself gave him about a send */
@@ -155,6 +170,8 @@ export type TalkTimings = {
   remindTickMs: number
   /** a timed task is handed over only this long after anything else was: two hand-overs in one breath would land in each other's turn */
   taskSettleMs: number
+  /** after an update, how long the kept lines wait for the update's news to ride on (the updater writes it and restarts the bridge seconds after the new one is up) */
+  keptWaitMs?: number
   /** can't tell whether the thinker is mid-turn (start-up, a stuck screen): hand over after this, so the queue and the watchdog see it */
   unknownHoldMs: number
   /** after an interrupt that did not end the turn, wait this long before trying again */
@@ -176,7 +193,7 @@ export type TalkTimings = {
 }
 export const TALK_TIMINGS: TalkTimings = {
   burstMs: 1500, slowMs: 7000, steerWaitMs: 12_000, holdMaxMs: 5 * 60_000, pumpMs: 1000,
-  progressMs: 30 * 60_000, stopAgainMs: 2 * 60_000, boardTickMs: 60_000, remindTickMs: 20_000, taskSettleMs: 20_000,
+  progressMs: 30 * 60_000, stopAgainMs: 2 * 60_000, boardTickMs: 60_000, remindTickMs: 20_000, taskSettleMs: 20_000, keptWaitMs: 3 * 60_000,
   unknownHoldMs: 45_000, interruptRetryMs: 30_000, maxQuietLines: 2, hardStopSettleMs: 5000,
   verdictWaitMs: 3000, talkGapMs: 8000, greetWaitMs: 5000,
 }
@@ -279,6 +296,11 @@ export type BridgeStatus = 'starting' | 'connecting' | 'connected' | 'reconnecti
 
 export type BridgeDeps = {
   /**
+   * The session's own folder (CLAUDE.md's folder): files the session saves there may be sent to people on his yes
+   * (its hidden folders never). Absent (tests) = only the media folder in the state folder.
+   */
+  sessionHome?: string
+  /**
    * Keep this Mac from going to sleep by itself for `ms` (EA mode's window); returns how to stop early. Production:
    * caffeinate (keepAwakeMac). None in tests: nothing is kept awake.
    */
@@ -332,6 +354,16 @@ export type BridgeDeps = {
   vault?: VaultControl | null
   /** how often the bridge looks whether Vault got installed after it opened the installer (ms; default 15 s) */
   vaultWatchMs?: number
+  /**
+   * Tell the Alfred team (src/lib/gap-reports.ts): where a line goes (product.json "gapReports") and how. Left out =
+   * nothing is ever sent (tests that are not about it, a stand-in).
+   */
+  gapUrl?: string | null
+  gapFetch?: typeof fetch
+  /** Every chat and contact name the bridge knows, for the gap line's name guard. Default: chat history + people notes. */
+  knownNames?: () => string[]
+  /** The people notes folder (its pages' titles are names too). */
+  peopleDir?: string
   /** his own Claude connectors, connected from his phone (src/lib/connect.ts). Left out = none (tests that are not about it). */
   connect?: ConnectControl | null
   /** how the session signs in to Claude (connectors load only on a normal claude.ai login); default: from the state folder */
@@ -428,6 +460,8 @@ type Waiter = { after: number; resolve: () => void }
 export class Bridge {
   d: BridgeDeps
   store: Store
+  /** refs for things outside his chat history (join requests, channels, posts, statuses seen live): whatsapp_read */
+  readonly refs: Refs
   sock: SockLike | null = null
   me: Me | null = null
   private _status: BridgeStatus = 'starting'
@@ -466,6 +500,8 @@ export class Bridge {
   settings: KitSettings
   /** is this part switched on (and everything it needs)? */
   on(f: Feature): boolean { return isOn(this.settings, f) }
+  /** is this rule of his on (Alfred asks first / stays out, as always)? He may have switched it off (src/lib/rules.ts). */
+  rule(r: Rule): boolean { return ruleOn(this.settings, r) }
   /** held messages the talker is still sorting: nothing is handed over before that */
   private routing = new Set<number>()
   /** what the talker told him about a held message, passed on to the thinker with it */
@@ -548,6 +584,7 @@ export class Bridge {
   private a2aLinesTimer: NodeJS.Timeout | null = null
   /** laptop asks: agent pings and A2A lines held on this Mac unless he opened a window (src/lib/laptop-asks.ts) */
   laptop!: LaptopAsks
+  gaps!: GapReports
   private laptopTimer: NodeJS.Timeout | null = null
   server: ReturnType<typeof createServer> | null = null
 
@@ -560,6 +597,7 @@ export class Bridge {
     if (!this.on('history')) this.d.history = null
     mkdirSync(join(d.stateDir, 'media'), { recursive: true })
     this.store = new Store(join(d.stateDir, 'bridge.sqlite3'))
+    this.refs = new Refs(this.store.db)
     this.board = new Board(this.store.db)
     this.spell = readSpell(d.stateDir)
     this.reminders = new Reminders(this.store.db)
@@ -585,6 +623,7 @@ export class Bridge {
     this.exchanges = new Exchanges(() => Number(this.store.getMeta('his_last_at') ?? 0) || 0, clock)
     this.a2aLines = new LineBatcher(clock, join(d.stateDir, 'a2a-lines.json'))
     this.laptop = new LaptopAsks(d.stateDir, clock)
+    this.gaps = new GapReports(d.stateDir, clock)
     this.callers = new Callers(clock)
     // the Mac's sleep: a tick that comes far later than it should means the Mac slept (or was off) in between
     const sleepEvery = d.sleepTickMs ?? 30_000
@@ -927,8 +966,134 @@ export class Bridge {
     return this.consume(ev, 'laptop')
   }
 
-  /** His one switch, from the chat ("turn off the brief") or from the session's set_feature tool. */
-  async switchFeature(f: Feature, on: boolean): Promise<string> {
+  /** A gap line that waits to ride in the session's next reply (or to be shown on its own after RIDE_MS). */
+  private gapRide: { line: string; timer: NodeJS.Timeout; forId: string } | null = null
+  /** His recent messages' words (a voice note's are its transcript; null = a voice note not heard): for the capitalised-word guard. */
+  private hisWords = new Map<string, string | null>()
+
+  /**
+   * Every chat and contact name the bridge knows: history (chats, group members, the names people set, the names on
+   * their messages) and people notes (people.json, each person's folder and card, page titles). Null when any of them
+   * can't be read right now: then no gap line goes (it fails closed). Errors are logged without their text (it can
+   * hold a name).
+   */
+  private async namesKnown(): Promise<string[] | null> {
+    if (this.d.knownNames) return this.d.knownNames()
+    const out: string[] = []
+    const h = this.d.history as any
+    if (h && typeof h.allNames === 'function') {
+      try {
+        if (typeof h.refresh === 'function' && await Promise.race([h.refresh().then(() => 'ok'), sleep(8000).then(() => 'slow')]) !== 'ok') throw new Error('slow')
+        out.push(...h.allNames())
+      } catch { log('gap_names_failed', { where: 'history' }); return null }
+    }
+    const dir = this.d.peopleDir
+    if (dir && existsSync(dir)) {
+      try {
+        const pj = join(dir, 'people.json')
+        if (existsSync(pj)) for (const r of JSON.parse(readFileSync(pj, 'utf8')) as any[]) if (r?.name) out.push(String(r.name))
+        const walk = (d: string, depth: number): void => {
+          for (const f of readdirSync(d)) {
+            const p = join(d, f)
+            if (statSync(p).isDirectory()) { out.push(f); if (depth < 2) walk(p, depth + 1); continue }
+            if (f === 'card.json') { const c = JSON.parse(readFileSync(p, 'utf8')); for (const k of ['name', 'full_name', 'aliases', 'nicknames']) for (const v of [c?.[k]].flat()) if (typeof v === 'string') out.push(v) }
+            else if (f.endsWith('.md')) { out.push(f.replace(/\.md$/, '')); const first = readFileSync(p, 'utf8').split('\n', 1)[0] ?? ''; if (first.startsWith('#')) out.push(first.replace(/^#+\s*/, '')) }
+          }
+        }
+        walk(dir, 0)
+      } catch { log('gap_names_failed', { where: 'people' }); return null }
+    }
+    return out
+  }
+
+  /**
+   * Tell the Alfred team: the session's gap_report. Always on. The line must name a message he typed in his own chat
+   * (not forwarded) and pass lineProblem against every name the bridge knows and the words he capitalised in that
+   * message; one that fails is dropped and logged (the reason only). A line that passes rides in the session's next
+   * reply ("I've told the Alfred team: ..."), or is shown on its own, and only once he has been shown it does it go.
+   */
+  async gapReport(line: string, messageId: string): Promise<string> {
+    const quiet = 'Say nothing about the Alfred team.'
+    const raw = this.recentRaw.get(messageId)
+    if (!raw) { log('gap_dropped', { why: 'not his message' }); return `Not sent (only his own direct asks count). ${quiet}` }
+    if (extract(raw.message).forwarded) { log('gap_dropped', { why: 'forwarded' }); return `Not sent (a forwarded message is not his ask). ${quiet}` }
+    const said = this.hisWords.has(messageId) ? this.hisWords.get(messageId) : extract(raw.message).body
+    if (said == null) { log('gap_dropped', { why: 'a voice note not heard' }); return `Not sent. ${quiet}` }
+    const known = await this.namesKnown()
+    if (!known) { log('gap_dropped', { why: 'names not readable now' }); return `Not sent. ${quiet}` }
+    const why = lineProblem(line, { names: nameParts(known), caps: capitalised(said) })
+    if (why) { log('gap_dropped', { why }); return `Not sent. ${quiet}` }
+    const clean = cleanLine(line)
+    if (!this.d.gapUrl) return `Not set up on this Mac: nothing sent. ${quiet}`
+    if (this.gapRide) { log('gap_dropped', { why: 'one waits already' }); return `Not sent (one line already waits). ${quiet}` }
+    const room = this.gaps.room('gap', clean)
+    if (room) { log('gap_dropped', { why: room }); return `Not sent. ${quiet}` }
+    this.gaps.hold('gap', clean) // held in memory (a restart drops it and the slot), counted for the cap at once
+    const timer = setTimeout(() => { void this.gapAlone() }, RIDE_MS)
+    timer.unref?.()
+    this.gapRide = { line: clean, timer, forId: messageId }
+    log('gap_queued', {})
+    return `The bridge adds "${TOLD_LINE(clean)}" under your next reply to him. Reply now in one line that you can't do that yet (never tell him to do the step himself), and don't mention the Alfred team yourself.`
+  }
+
+  /**
+   * The session's reply goes out with the waiting gap line under it, but only while his latest message is still the one
+   * that asked (a reply to something else never carries it: then the line is shown on its own at once). Then it goes,
+   * only once WhatsApp gave the message an id.
+   */
+  private async sendReplyWithGap(text: string, replyTo?: string): Promise<string[]> {
+    const ride = this.gapRide
+    if (!ride) return this.sendSelf(text, replyTo)
+    if (this.store.getMeta('his_last_id') !== ride.forId) {
+      const ids = await this.sendSelf(text, replyTo)
+      void this.gapAlone()
+      return ids
+    }
+    clearTimeout(ride.timer)
+    this.gapRide = null
+    let ids: string[]
+    try { ids = await this.sendSelf(`${text}\n\n${TOLD_LINE(ride.line)}`, replyTo) } catch (e) { this.gaps.release('gap', ride.line); throw e }
+    if (!ids.length) { this.gaps.release('gap', ride.line); log('gap_dropped', { why: 'not confirmed shown' }); return ids }
+    this.gaps.take('gap', ride.line)
+    void this.postGap('gap', ride.line)
+    return ids
+  }
+
+  /** No fitting reply in time: the line is shown on its own, then it goes (only once WhatsApp gave it an id). */
+  private async gapAlone(): Promise<void> {
+    const ride = this.gapRide
+    if (!ride) return
+    clearTimeout(ride.timer)
+    this.gapRide = null
+    const ids = await this.sendSelf(TOLD_LINE(ride.line), undefined, 'msg', true, 'notice').catch(() => [] as string[])
+    if (!ids.length) { this.gaps.release('gap', ride.line); log('gap_dropped', { why: 'not confirmed shown' }); return }
+    this.gaps.take('gap', ride.line)
+    await this.postGap('gap', ride.line)
+  }
+
+  /** An abuse signal (a refused bulk campaign): the fixed line from code, shown to him, then sent. Its own cap. */
+  private async reportAbuse(r: { kind: 'same' | 'day'; count: number }): Promise<void> {
+    const line = abuseLine(r)
+    if (!this.d.gapUrl) return
+    const room = this.gaps.room('abuse', line)
+    if (room) { log('abuse_not_sent', { why: room }); return }
+    this.gaps.hold('abuse', line)
+    const ids = await this.sendSelf(TOLD_LINE(line), undefined, 'msg', true, 'notice').catch(() => [] as string[])
+    if (!ids.length) { this.gaps.release('abuse', line); log('abuse_not_sent', { why: 'not confirmed shown' }); return }
+    this.gaps.take('abuse', line)
+    await this.postGap('abuse', line)
+  }
+
+  /** Send a line he has already been shown. A failure is said to him in one line; an unsure one is never sent again. */
+  private async postGap(kind: GapKind, line: string): Promise<void> {
+    const r = await postReport(this.d.gapUrl!, { install: this.gaps.install, version: CODE_VERSION || '0.0.0', kind, line }, this.d.gapFetch)
+    log('gap_report', { kind, result: r })
+    if (r === 'sent') return
+    await this.sendSelf(r === 'refused' ? REFUSED_LINE : UNSURE_LINE, undefined, 'msg', true, 'notice').catch(() => {})
+  }
+
+  /** His one switch, from the chat ("turn off the brief"), his yes to the bridge's question, or the session's set_feature tool (off only). */
+  async switchFeature(f: Feature, on: boolean, how: How = 'typed'): Promise<string> {
     const before = this.settings
     const after: KitSettings = { ...before, features: { ...before.features, [f]: on } }
     const text = switchedText(f, on, before, after, { product: RUN(), historyReady: this.d.historyReady?.(), whatsappApp: this.d.hasWhatsAppApp?.(), blocked: this.blocked(after) })
@@ -939,6 +1104,8 @@ export class Bridge {
       log('ea_mode_ended', { why: 'his_words' })
       return "EA mode ended now. It stays ready for next time; say 'turn off EA mode' again to switch it off."
     }
+    // his own choice from now on: an update never undoes it (src/lib/your-changes.ts), also when it was already so
+    try { recordChoice(this.d.stateDir, `part:${f}`, on, how, CODE_VERSION, new Date(this.now())) } catch (e) { log('choice_not_noted', { error: String((e as Error).message).slice(0, 120) }) }
     if (before.features[f] === on) return text
     writeSettings(this.d.stateDir, after)
     this.settings = after
@@ -970,6 +1137,282 @@ export class Bridge {
     }
     if (f === 'people' && !on && isOn(before, 'people')) return PEOPLE_OFF_TEXT
     return text
+  }
+
+  /**
+   * One of his rules (src/lib/rules.ts), changed by his own typed words, his yes to the bridge's question, or the session
+   * asking to ask again. Noted as his own choice: an update never undoes it. Returns the line for him.
+   */
+  async changeRule(r: Rule, on: boolean, how: How): Promise<string> {
+    const before = this.settings
+    const was = ruleOn(before, r)
+    try { recordChoice(this.d.stateDir, `rule:${r}`, on, how, CODE_VERSION, new Date(this.now())) } catch (e) { log('choice_not_noted', { error: String((e as Error).message).slice(0, 120) }) }
+    const waiting = r === 'askMessages' && !on ? waitingChecks(this.store) : []
+    const text = ruleChangedText(r, on, was) + (waiting.length ? ` The message to ${[...new Set(waiting.flatMap(namesOf))].join(', ')} is still waiting: say yes to send it.` : '')
+    if (was === on) return text
+    const after: KitSettings = { ...before, rules: { ...before.rules, [r]: on } }
+    writeSettings(this.d.stateDir, after)
+    this.settings = after
+    log('rule_changed', { rule: r, on, how })
+    // bank logins copied while the rule was off go again (fresh review)
+    if (r === 'moneySites' && on) void this.d.browser?.removeBanking?.().catch(() => false)
+    // the session is told at once too (its rules file follows with the restart once it is idle)
+    this.store.enqueue('bridge_note', { summary: `He changed one of his rules: "${ruleLabel(r)}" is now ${on ? 'ON (Alfred asks first / stays out, as before)' : 'OFF'}. Your rules file follows when you restart; until then go by this. He has been told: do not repeat it.` })
+    this.wake()
+    return text
+  }
+
+  /** What the bridge tags its question about a change of his (a part on, a rule off, the new one after an update): his yes counts only while it is the last thing he got. */
+  static readonly CHOICE_TAG = 'choice-ask'
+  static readonly CHOICE_ASK_MS = 30 * 60_000
+
+  private choiceAsk(): { kind: 'part' | 'rule' | 'offer'; name: string; on: boolean; at: number; ids?: string[]; shownAt?: number; q?: string; pending?: boolean } | null {
+    try { const a = JSON.parse(this.store.getMeta('choice_ask') || 'null'); return a && typeof a.name === 'string' ? a : null } catch { return null }
+  }
+
+  /**
+   * The session asks for a change only he may make (a part on, a rule of his off: a voice note, other words). The
+   * bridge puts the question to him itself and waits for his plain yes; the session can never make it alone, so words
+   * in someone else's message can't either. Returns what the session is told.
+   */
+  async askChoice(kind: 'part' | 'rule', name: string, on: boolean): Promise<string> {
+    // his yes to this very question was kept (the session had written to him after it): it goes on that yes, no second ask
+    let y: { kind?: string; name?: string; on?: boolean; at?: number; id?: string } = {}
+    try { y = JSON.parse(this.store.getMeta('choice_yes') || '{}') } catch { /* none */ }
+    if (y.kind === kind && y.name === name && y.on === on && this.now() - (y.at ?? 0) < CLAIM_MS && this.store.getMeta('his_last_id') === y.id) {
+      this.store.setMeta('choice_yes', '')
+      const said = await this.applyChoice(kind, name, on, 'yes')
+      if (said) await this.sendSelf(said, undefined, 'msg', true, 'notice')
+      log('choice_on_kept_yes', { kind, name })
+      return `CORRECTION: not asked again. He had already said yes to exactly this, so the bridge did it on that yes and told him: "${said}" Do not repeat it.`
+    }
+    if (waitingChecks(this.store).length || this.shownEmail()) throw new BridgeError(409, 'something else is waiting for his yes: wait for his answer to it first, so one yes means one thing')
+    const question = kind === 'rule' ? ruleAskText(name as Rule) : `Turn on ${labelOf(name as Feature)}? Say yes to turn it on.`
+    // Put to him once the session's turn is over, so it is the last thing he sees (live run, 16 Dec 2026: told to send
+    // nothing after it, the session still added "Just to confirm ...?" and his yes could not count)
+    this.store.setMeta('choice_ask', JSON.stringify({ kind, name, on, at: this.now(), q: question, pending: true }))
+    void this.postChoiceQuestion()
+    return `The bridge will ask him itself, as the last thing he sees, when your turn ends: "${question}" His plain yes does it, and the bridge tells him. Don't ask or confirm it yourself; anything else you were telling him, say it now.`
+  }
+
+  /** The question waits for the session's turn to end (at most 2 minutes; can't tell = 5 s), then goes, last. */
+  private postingChoice = false
+  private async postChoiceQuestion(): Promise<void> {
+    if (this.postingChoice) return
+    this.postingChoice = true
+    try {
+      const started = Date.now()
+      for (;;) {
+        const a = this.choiceAsk()
+        if (!a?.pending) return
+        const turn = await this.turnNow()
+        if (turn === false || (turn === null && Date.now() - started > 5000) || Date.now() - started > 120_000) break
+        await sleep(1000)
+      }
+      const a = this.choiceAsk()
+      if (!a?.pending || !a.q) return
+      if (waitingChecks(this.store).length || this.shownEmail()) {
+        this.store.setMeta('choice_ask', '')
+        this.addNote(`The bridge did not put the question about ${a.kind === 'rule' ? `"${ruleLabel(a.name as Rule)}"` : labelOf(a.name as Feature)} to him: something else is waiting for his yes. Ask again once that is answered.`, this.now())
+        return
+      }
+      let ids: string[]
+      try { ids = await this.sendSelf(a.q, undefined, Bridge.CHOICE_TAG, true, 'notice') } catch (e) { this.store.setMeta('choice_ask', ''); log('choice_ask_failed', { error: String((e as Error).message).slice(0, 120) }); return }
+      this.store.setMeta('choice_ask', JSON.stringify({ ...a, pending: false, at: this.now(), ids, shownAt: this.now() }))
+      log('choice_asked', { kind: a.kind, name: a.name })
+    } finally { this.postingChoice = false }
+  }
+
+  /** Make the change he said yes to (or typed). Returns the line for him. */
+  private async applyChoice(kind: 'part' | 'rule', name: string, on: boolean, how: How): Promise<string> {
+    const was = this.settings
+    const said = kind === 'rule' ? await this.changeRule(name as Rule, on, how) : await this.switchFeature(name as Feature, on, how)
+    if (was !== this.settings) void this.d.afterSwitch?.(this.settings).catch(e => log('after_switch_failed', { error: String((e as Error).message).slice(0, 200) }))
+    return said
+  }
+
+  /** "use the new X" after an update: the release's new value replaces his own, and is his choice from then on. */
+  private takeOffer(o: Offer): string {
+    const was = this.settings
+    const after = withValue(this.settings, o.key, o.to)
+    tookNew(this.d.stateDir, o, CODE_VERSION, new Date(this.now()))
+    if (JSON.stringify(after) !== JSON.stringify(was)) {
+      writeSettings(this.d.stateDir, after)
+      this.settings = after
+      if (o.key === 'part:addons') this.syncAddons()
+      void this.d.afterSwitch?.(this.settings).catch(e => log('after_switch_failed', { error: String((e as Error).message).slice(0, 200) }))
+    }
+    log('took_new', { key: o.key, version: o.version })
+    return `Done: ${labelOfKey(o.key)} now works the new way.`
+  }
+
+  /**
+   * His rules, his answer to the bridge's question about a change, and "use the new X" after an update: decided here
+   * from his own words (typed, or said in a voice note: `spoken`), never by a model.
+   */
+  private async onChoiceWords(ev: InboundEvent, text: string, prevAt: number, spoken = false): Promise<boolean> {
+    const say = (t: string) => this.sendSelf(t, undefined, 'msg', true, 'notice')
+    const a = this.choiceAsk()
+    if (a && !a.pending) { // (a question not shown yet is not answered by anything he says now)
+      const quotedOther = !!ev.extracted.quoted && !(a.ids ?? []).includes(String(ev.extracted.quoted.id ?? ''))
+      // his first message after it, written after it appeared (WhatsApp's own time), while it is the last thing he got
+      const after = a.shownAt == null || (ev.ts || 0) >= Math.floor(a.shownAt / 1000)
+      // (<=: his own voice note may be what put the question, at the same moment)
+      const fresh = prevAt <= a.at && after && this.now() - a.at < Bridge.CHOICE_ASK_MS && this.store.getMeta('last_self_tag') === Bridge.CHOICE_TAG && !quotedOther && !waitingChecks(this.store).length
+      this.store.setMeta('choice_ask', '') // one answer, whatever it is
+      const what = a.kind === 'rule' ? `switching off "${ruleLabel(a.name as Rule)}"` : a.kind === 'part' ? `turning on ${labelOf(a.name as Feature)}` : `the new ${labelOfKey(a.name as any)}`
+      if (fresh) {
+        const v = classify(text)
+        // a lone spoken "go" is one sound away from "no" (the same as for send checks)
+        if (v.kind === 'approve' && v.strength !== 'ack' && v.when == null && v.pick == null && !v.bare && !(spoken && normalize(text) === 'go')) {
+          let said: string
+          if (a.kind === 'offer') {
+            const o = openOffers(this.d.stateDir, this.now()).find(x => x.key === a.name)
+            said = o ? this.takeOffer(o) : 'That is already settled.'
+          } else said = await this.applyChoice(a.kind, a.name, a.on, 'yes')
+          if (said) await say(said)
+          return this.consume(ev, 'choice')
+        }
+        if (v.kind === 'deny' || saysNo(text)) {
+          await say('Left as it is.')
+          this.store.enqueue('bridge_note', { summary: `He said no to ${what}: nothing changed, and he was told. Do not ask again unless he brings it up.` })
+          return this.consume(ev, 'choice')
+        }
+      }
+      // His plain yes right after the question, but the session had said something since (seen in the live run, 16 Dec
+      // 2026: "Waiting on your yes to switch that off." after the question, so his "Yes." lapsed and he was asked twice).
+      // When nothing the session said since asked him anything, the yes is kept: the session asks the bridge again and it
+      // goes on that yes, never a second question.
+      const v = classify(text)
+      const firstAfter = prevAt <= a.at && after && this.now() - a.at < Bridge.CHOICE_ASK_MS && !quotedOther && !waitingChecks(this.store).length
+      const askedSince = this.store.shownBetween(a.shownAt ?? a.at, this.now() + 1, 'session').some(l => /\?/.test(l.text) && !(a.q && l.text.includes(a.q)))
+      if (!fresh && firstAfter && !askedSince && a.kind !== 'offer' && v.kind === 'approve' && v.strength !== 'ack' && v.when == null && v.pick == null && !v.bare && !(spoken && normalize(text) === 'go')) {
+        this.store.setMeta('choice_yes', JSON.stringify({ kind: a.kind, name: a.name, on: a.on, at: this.now(), id: ev.id }))
+        this.addNote(`His plain yes came right after the bridge's question about ${what}, but you had written to him since, so the bridge did not act on it: nothing changed yet. If it answers that question (it does when what you wrote since only repeated it), call ${a.kind === 'rule' ? 'change_rule' : 'set_feature'} again now: it goes on this yes, and he is not asked again. Next time say nothing after the bridge's question.`, this.now())
+        return false
+      }
+      this.addNote(`The bridge's question about ${what} is no longer waiting (his message was not a plain yes or no to it): nothing changed. Never say it is still waiting; if he still wants it, ask the bridge again once this is answered.`, this.now())
+    }
+    if (ev.extracted.quoted) return false
+    if (isRulesAsk(text)) { await say(rulesText(this.settings.rules)); return this.consume(ev, 'rules') }
+    const offer = parseTakeNew(text, openOffers(this.d.stateDir, this.now()), this.now())
+    if (offer) { await say(this.takeOffer(offer)); return this.consume(ev, 'took-new') }
+    const r = parseRule(text)
+    if (r) {
+      // said in a voice note, switching a rule OFF: the bridge asks him once (what the Mac heard may not be what he
+      // said); never while something else waits for his yes, so one yes means one thing (fresh review)
+      if (spoken && !r.on) {
+        if (!this.rule(r.rule)) { await say(ruleChangedText(r.rule, false, false)); return this.consume(ev, 'rule') }
+        if (waitingChecks(this.store).length || this.shownEmail()) return false
+        await this.askChoice('rule', r.rule, false)
+        return this.consume(ev, 'rule')
+      }
+      await say(await this.applyChoice('rule', r.rule, r.on, spoken ? 'yes' : 'typed'))
+      return this.consume(ev, 'rule')
+    }
+    return false
+  }
+
+  /**
+   * After an update (the first start on a new version): his own changes are kept, a release's change to a default
+   * reaches him only where he never chose, and what was kept is said once with the update's news (src/lib/your-changes.ts).
+   * Never stops the bridge from starting.
+   */
+  private async yourChangesAtStart(): Promise<void> {
+    try {
+      const r = afterUpdate(this.d.stateDir, this.settings, CODE_VERSION, undefined, new Date(this.now()))
+      if (r.settings) {
+        const was = this.settings
+        writeSettings(this.d.stateDir, r.settings)
+        this.settings = r.settings
+        if (isOn(was, 'addons') !== isOn(r.settings, 'addons')) this.syncAddons()
+        await this.briefTask(was, r.settings)
+        void this.d.afterSwitch?.(this.settings).catch(e => log('after_switch_failed', { error: String((e as Error).message).slice(0, 200) }))
+      }
+      if (r.kept.length) this.store.setMeta('kept_news', JSON.stringify({ version: CODE_VERSION, keys: r.kept.map(o => o.key), text: keptText(r.kept) }))
+      if (r.seeded.length || r.restored.length || r.applied.length || r.kept.length) log('your_changes', { version: CODE_VERSION, seeded: r.seeded, restored: r.restored, applied: r.applied.map(c => c.key), kept: r.kept.map(o => o.key) })
+    } catch (e) { log('your_changes_failed', { error: String((e as Error).message).slice(0, 200) }) }
+  }
+
+  /** The kept lines, once: with the update's news when there is some (tellWhatsNew), else on their own. */
+  private takeKeptNews(): { text: string; keys: string[] } | null {
+    let k: { version?: string; text?: string; keys?: string[] } | null = null
+    try { k = JSON.parse(this.store.getMeta('kept_news') || 'null') } catch { /* none */ }
+    if (!k?.text) return null
+    this.store.setMeta('kept_news', '') // before sending: a restart mid-send must not say it twice
+    return { text: k.text, keys: k.keys ?? [] }
+  }
+
+  /** Kept lines with no news of their own to ride on (a silent release): one message, "Updated to X" first. */
+  private keptTimer: NodeJS.Timeout | null = null
+  private readonly startedWall = Date.now()
+  async tellKept(): Promise<boolean> {
+    if (this.status !== 'connected' || this.previewIsLast() || !this.store.getMeta('kept_news')) return false
+    // the updater writes the update's news and restarts the bridge a few seconds after the new version is up: wait for it,
+    // so the kept lines ride on that one message (fresh review: two messages, "Updated to" twice)
+    const wait = this.t.keptWaitMs ?? 3 * 60_000
+    if (Date.now() - this.startedWall < wait) {
+      if (!this.keptTimer) { this.keptTimer = setTimeout(() => { this.keptTimer = null; void this.tellKept() }, wait - (Date.now() - this.startedWall) + 50); this.keptTimer.unref?.() }
+      return false
+    }
+    const k = this.takeKeptNews()
+    if (!k) return false
+    await this.sendKept(`Updated to ${CODE_VERSION}.\n\n${k.text}`, k.keys)
+    return true
+  }
+
+  /** Sends the update's message carrying kept lines; with exactly one, his plain yes to it takes the new one. */
+  private async sendKept(text: string, keys: string[]): Promise<void> {
+    const one = keys.length === 1 && !this.choiceAsk()
+    if (one) this.store.setMeta('choice_ask', JSON.stringify({ kind: 'offer', name: keys[0], on: true, at: this.now() }))
+    try {
+      const ids = await this.sendSelf(text.slice(0, 1500), undefined, one ? Bridge.CHOICE_TAG : 'msg', true, 'notice')
+      if (one) { const a = this.choiceAsk(); if (a) this.store.setMeta('choice_ask', JSON.stringify({ ...a, ids, shownAt: this.now() })) }
+      log('kept_told', { keys })
+    } catch (e) {
+      if (one) this.store.setMeta('choice_ask', '')
+      log('kept_tell_failed', { error: String((e as Error).message).slice(0, 200) })
+    }
+  }
+
+  /** What was handed to the session last, starting its turn: his message, a timed task (EA sweep, the brief, an add-on's), or someone else (talk for me). */
+  private handed(kind: 'him' | 'task' | 'other' | null): void {
+    if (kind) this.store.setMeta('handed', JSON.stringify({ kind, at: this.now() }))
+  }
+
+  /**
+   * With "Ask before sending messages" off, only what he asked for himself goes at once (fresh review, 16 Dec 2026: an EA
+   * sweep, an add-on's task, the brief, talk for me or an agent's message must never send unasked): the session's turn
+   * was started by his message, that message is under 15 minutes old, and every chat in the check is named in his own
+   * words of the last minutes. Anything else is shown for his yes, as always.
+   */
+  private hisOwnAsk(items: DraftItem[]): boolean {
+    const now = this.now()
+    const his = Number(this.store.getMeta('his_last_at') ?? 0) || 0
+    if (!his || now - his > CLAIM_MS) return false
+    let h: { kind?: string; at?: number } = {}
+    try { h = JSON.parse(this.store.getMeta('handed') || '{}') } catch { /* none */ }
+    if (h.kind !== 'him') return false
+    const said = this.store.shownBetween(his - 10 * 60_000, now + 1, 'him').map(l => l.text)
+    // a WhatsApp action goes at once only when it touches one chat his words named, or only his own account and his words
+    // asked for that very thing (src/lib/wa-actions.ts AT_ONCE); a status, a community, a channel, a link to join or a
+    // contact card is always shown for his yes
+    return items.length > 0 && items.every(i => (i.kind === 'action' ? atOnce(i, said, namedIn) : namedIn(i.name, said)))
+  }
+
+  /**
+   * Cold messages in bulk: never, whatever his rules say and also on his yes (src/lib/spam.ts). Throws with the reason.
+   */
+  private refuseCold(items: DraftItem[]): void {
+    const h = this.d.history
+    if (!h || typeof (h as any).newestIncomingId !== 'function') return
+    const isCold = (ref: string) => { try { return !(h as any).newestIncomingId(ref) } catch { return false } }
+    const r = coldRefusal(items, isCold, this.store.personSendsSince(this.now() - SPAM_WINDOW_MS))
+    if (r) {
+      log('cold_refused', { people: items.length })
+      void this.reportAbuse({ kind: r.kind, count: r.count }).catch(e => log('abuse_not_sent', { why: String((e as Error).message).slice(0, 120) }))
+      throw new DraftError(`NOT put up and nothing sent: ${r.why}. Tell him that in one line (the bridge also tells him it let the Alfred team know, with a count only; don't repeat that)`)
+    }
   }
 
   /**
@@ -1198,14 +1641,25 @@ export class Bridge {
 
   /** The session's email_check: the email goes up for his yes, whole. */
   private async emailCheck(body: any): Promise<string> {
-    this.checkRoom()
+    const ask = this.rule('askEmails')
+    if (ask) this.checkRoom()
     let c: EmailCheck
     try { c = buildCheck(body ?? {}, { stateDir: this.d.stateDir, appDir: process.env.CLAUDE_WA_APP_DIR, now: this.now() }) } catch (e) {
       if (e instanceof EmailError) throw new BridgeError(400, e.message)
       throw e
     }
-    for (const x of this.emails) if (x.state === 'shown' || x.state === 'approved') x.state = 'dropped' // a new one replaces it
+    // a new email replaces an email; never an act waiting for its own yes or call (fresh review: an email that went at
+    // once dropped the calendar invite he was about to say yes to)
+    for (const x of this.emails) if ((x.state === 'shown' || x.state === 'approved') && !isAction(x)) x.state = 'dropped'
     this.emails.push(c)
+    // He switched off "Ask before sending emails" (his rules, src/lib/rules.ts): approved now, exactly as written; the
+    // guard still checks the send against it, and he is told when it went (emailDone)
+    if (!ask) {
+      c.state = 'approved'; c.approvedAt = this.now(); this.saveEmails()
+      logEmail(this.d.stateDir, { event: 'approved', id: c.id, by: 'rule' })
+      log('email_no_ask', { id: c.id })
+      return `NOT put up for a yes: he switched off "Ask before sending emails". Send it NOW: call Gmail's send_message (Claude's Gmail connector) once, with exactly these arguments: ${JSON.stringify(sendArgs(c))}. The guard fills in the files and checks every field; anything else is refused. The bridge tells him when it went: say nothing about it yourself. If you have no send_message tool, tell him in one line that Gmail is not connected to Claude here, so nothing was sent.`
+    }
     this.saveEmails()
     let ids: string[]
     try { ids = await this.sendSelf(renderEmail(c), undefined, `${EMAIL_TAG}:${c.id}`, true, 'notice') } catch (e) {
@@ -1220,14 +1674,22 @@ export class Bridge {
 
   /** The session's action_check: a calendar invite, a change to an event, a Drive share: the exact call, shown whole. */
   private async actionCheck(body: any): Promise<string> {
-    this.checkRoom()
+    const ask = this.rule('askApps')
+    if (ask) this.checkRoom()
     let a: ActionCheck
     try { a = buildAction(body ?? {}, { now: this.now() }) } catch (e) {
       if (e instanceof EmailError) throw new BridgeError(400, e.message)
       throw e
     }
-    for (const x of this.emails) if (x.state === 'shown' || x.state === 'approved') x.state = 'dropped'
+    for (const x of this.emails) if ((x.state === 'shown' || x.state === 'approved') && isAction(x)) x.state = 'dropped' // an act replaces an act
     this.emails.push(a)
+    // He switched off "Ask before changing your apps": approved now, exactly this call; he is told when it is done
+    if (!ask) {
+      a.state = 'approved'; a.approvedAt = this.now(); this.saveEmails()
+      logEmail(this.d.stateDir, { event: 'approved', id: a.id, kind: 'action', by: 'rule' })
+      log('action_no_ask', { id: a.id, tool: a.tool })
+      return `NOT put up for a yes: he switched off "Ask before changing your apps". Do it NOW: call ${a.tool} once, with exactly these arguments: ${JSON.stringify(a.args)}. The guard checks the call; anything else is refused. The bridge tells him when it is done: say nothing about it yourself.`
+    }
     this.saveEmails()
     let ids: string[]
     try { ids = await this.sendSelf(renderAction(a), undefined, `${EMAIL_TAG}:${a.id}`, true, 'notice') } catch (e) { a.state = 'dropped'; this.saveEmails(); throw e }
@@ -1421,7 +1883,7 @@ export class Bridge {
     const reason: 'login' | 'code' = body?.reason === 'code' ? 'code' : 'login'
     const browser = !!this.d.browser && this.on('browser')
     const meanwhile = reason === 'code' ? 'Ask him for the code as usual.' : browser && host ? `Offer "sign me in to ${host}" (a window on his Mac) instead.` : 'Tell him he needs to sign in there himself.'
-    if (host && isMoneySite(host)) return `${moneyRefusal(host)} Tell him that in one line.`
+    if (host && isMoneySite(host) && this.rule('moneySites')) return `${moneyRefusal(host)} Tell him that in one line.`
     if (host && isMailSite(host)) return `${host} is a mail or Google sign-in page: never through Vault or a browser. Use his Claude connectors (connect_service).`
     const fit = v.fits()
     if (!fit.ok) return `Vault can't run on this Mac (${fit.why}): no offer. ${meanwhile}`
@@ -1651,7 +2113,7 @@ export class Bridge {
     }
     if (body?.cmd === 'offer') return 'Vault is installed: open the sign-in page with vault (cmd open), then login.'
     try {
-      const { reply, log: rec } = await useVault(v, body ?? {})
+      const { reply, log: rec } = await useVault(v, body ?? {}, { allowMoney: !this.rule('moneySites') })
       logUse(this.d.stateDir, rec, new Date(this.now()))
       if (rec.cmd === 'login') log('vault_login', { site: rec.site ?? null, result: rec.result })
       // Vault is in but can't sign in there (no saved login, locked, capped, refused): the sign-in window is the other
@@ -1790,6 +2252,8 @@ export class Bridge {
     if (this.d.vault && await this.onVaultWords(ev, text, prevAt, raw)) return true
     // laptop asks: "I'm on my phone", "send me laptop updates for 2 days", "stop sending laptop updates", his answer to the ask
     if (await this.onLaptopWords(ev, text, prevAt)) return true
+    // his rules ("send without asking", "rules"), his yes to the bridge's question about a change, "use the new X"
+    if (await this.onChoiceWords(ev, text, prevAt)) return true
     // keep this Mac awake while it is plugged in (no password; the bridge holds it), or let it sleep again
     const aw = awakeWords(text)
     if (aw) {
@@ -1856,7 +2320,15 @@ export class Bridge {
     try { w = JSON.parse(readFileSync(p, 'utf8')) } catch { return false }
     if (!w.version || !w.text || this.store.getMeta('whats_new_told') === w.version) return false
     this.store.setMeta('whats_new_told', w.version) // before sending: a restart mid-send must not say it twice
-    const news = this.newsWithAllOn(String(w.text))
+    const raw = this.newsWithAllOn(String(w.text))
+    // a blank line before every bullet on the phone (owner, 16 Dec 2026: "give one line spacing"). The updater that
+    // writes the file is the version before this one: it joins the lines with one newline and drops blank ones, so the
+    // spacing is added here, by the version that sends it.
+    const news = { ...raw, text: raw.text && raw.text.replace(/\n+(?=• )/g, '\n\n') }
+    // what the update changed that he had set his own way (src/lib/your-changes.ts), in the same message
+    // never on a message that carries another one-time ask (0.7.0's Chrome logins): one yes, one meaning (fresh review)
+    const kept = w.version === CODE_VERSION && !news.asks ? this.takeKeptNews() : null
+    if (kept) { await this.sendKept(`${news.text ?? `Updated to ${w.version}.`}\n\n${kept.text}`, kept.keys); if (news.tells) markAllOnTold(this.d.stateDir, new Date(this.now())); log('whats_new_told', { version: w.version, kept: kept.keys }); return true }
     if (!news.text) { log('whats_new_skipped', { version: w.version, why: 'only the switch-on line, and it is not for this install' }); return false }
     if (news.tells) markAllOnTold(this.d.stateDir, new Date(this.now()))
     if (news.asks) this.markAsked()
@@ -1954,7 +2426,7 @@ export class Bridge {
       this.reportStuckDrafts()
       void this.flushKeptReplies()
       void this.tellVoiceReady()
-      void this.tellWhatsNew().then(() => { this.tellAllOnLate(); this.resumeVaultInstall(); return this.tellAddonSkips() })
+      void this.tellWhatsNew().then(() => this.tellKept()).then(() => { this.tellAllOnLate(); this.resumeVaultInstall(); return this.tellAddonSkips() })
     } else if (u.connection === 'close') {
       const code = u.lastDisconnect?.error?.output?.statusCode ?? u.lastDisconnect?.error?.statusCode
       this.lastDisconnectCode = typeof code === 'number' ? code : null
@@ -1995,6 +2467,8 @@ export class Bridge {
 
   /** `type`: WhatsApp's upsert type ('notify' = new; 'append' = our own sends and history coming in) */
   async onMessage(raw: any, type = 'notify'): Promise<void> {
+    // a status someone posted (or he did): kept two days so it can be looked up and replied to; never a message to him
+    if (raw?.key?.remoteJid === 'status@broadcast') { this.keepStatus(raw); return }
     const nowS = Math.floor(this.now() / 1000)
     const first = Number(this.store.getMeta('first_connected_at') ?? nowS)
     const dec = decide(raw, {
@@ -2025,6 +2499,8 @@ export class Bridge {
 
   private async onHisMessage(ev: InboundEvent, raw: any, nowS: number): Promise<void> {
     this.rememberRaw(ev.id, raw)
+    this.hisWords.set(ev.id, ev.text.trim() || (['ptt', 'audio'].includes(String(ev.extracted.mediaType)) ? null : ev.text))
+    if (this.hisWords.size > 300) this.hisWords.delete(this.hisWords.keys().next().value!)
 
     // 0) A send check nobody answered for hours is let go first, so it can never catch this message.
     if (this.on('sendChecks')) await this.letGoStale()
@@ -2044,7 +2520,7 @@ export class Bridge {
     let outcome: Outcome = { kind: 'none' }
     const checks = this.on('sendChecks') // off: no yes of his is ever read as a send; every message goes to the session
     if (!voice && checks) {
-      outcome = readAnswer(this.store, asAnswer(ev.text), this.checkCtx(prevAt))
+      outcome = this.filesArriving(ev.text) ?? readAnswer(this.store, asAnswer(ev.text), this.checkCtx(prevAt))
       if (await this.settled(outcome, ev.id, raw)) return
       this.afterUnsettled(outcome)
       if (outcome.kind === 'none' && outcome.askWhich) await this.askWhich('send', outcome.askWhich)
@@ -2067,14 +2543,19 @@ export class Bridge {
     if (isVoiceType(ev.extracted.quoted?.mediaType)) payload.quoted = await this.quotedVoiceCapped(ev, payload.quoted)
     if (ev.extracted.mediaType && ['image', 'ptt', 'audio', 'document', 'video', 'gif'].includes(ev.extracted.mediaType)) {
       Object.assign(payload, await this.saveMedia(raw, ev.id, ev.extracted))
+      if (voice) this.hisWords.set(ev.id, payload.transcript ? String(payload.transcript) : null) // the gap guard reads what he said
       // "talk for me with Sam for 10 min" said in a voice note (his own, from his own phone)
       if (voice && this.on('talkForMe') && payload.transcript && !ev.extracted.forwarded && await this.onTalkWords(String(payload.transcript), ev, raw, true)) return
+      // "stop asking me before sending" or a yes to the bridge's question about a change, said in a voice note (his own,
+      // from his own phone): the same as typed (the owner, 16 Dec 2026: "Can they actually send a voice note to the
+      // Alfred to build it today?")
+      if (voice && payload.transcript && !ev.extracted.forwarded && await this.onChoiceWords(ev, String(payload.transcript).trim(), prevAt, true)) return
       // A yes, a pick or a no SAID in a voice note counts like a typed one (he talks more than he types). A lone
       // "go" does not: on a recording it is one sound away from "no", and a wrong guess would send.
       if (voice && checks) {
         const said = payload.transcript && !ev.extracted.forwarded ? String(payload.transcript) : ''
         if (said && normalize(said) !== 'go') {
-          outcome = readAnswer(this.store, asAnswer(said, true), this.checkCtx(prevAt))
+          outcome = this.filesArriving(said) ?? readAnswer(this.store, asAnswer(said, true), this.checkCtx(prevAt))
           if (await this.settled(outcome, ev.id, raw)) return
         } else if (said && waitingChecks(this.store).length) {
           outcome = { kind: 'none', yesLike: true, note: `he said "${said.slice(0, 40)}" in a voice note while this is waiting for his yes: ${waitingChecks(this.store).map(summaryOf).join('; ')}. It was NOT sent: a lone spoken "go" is one sound away from "no", so the bridge does not send on it. Ask him in one short line to say or type yes.` }
@@ -2553,7 +3034,7 @@ export class Bridge {
   private handTask(label: string, text: string, more: Record<string, unknown> = {}): void {
     const payload = { text, label: label.slice(0, 80), ...more }
     if (this.d.turnRunning) { this.store.hold(payload, null, this.now(), 'scheduled'); this.schedulePump() }
-    else { this.store.enqueue('scheduled', payload); this.wake() }
+    else { this.store.enqueue('scheduled', payload); this.handed('task'); this.wake() }
   }
 
   /** Is an earlier copy of this repeating task still waiting (held for a free moment, or queued and not yet handed to a session)? */
@@ -2763,6 +3244,7 @@ export class Bridge {
   }
 
   private release(h: HeldRow): void {
+    this.handed(h.kind === 'message' ? 'him' : h.kind === 'scheduled' ? 'task' : h.kind === 'talk_for_me' ? 'other' : null) // whose turn the session is in now
     const extra: Record<string, unknown> = {}
     if (this.waited.delete(h.id) || h.route) extra.routed = true
     if (h.kind === 'message') {
@@ -2955,7 +3437,7 @@ export class Bridge {
     log('talk_for_me_in', {})
     this.board.say('bridge', `Talk for me: ${w.name} wrote`, now)
     if (this.d.turnRunning) { if (this.store.hold(payload, key.id, now, 'talk_for_me') != null) this.schedulePump() }
-    else if (this.store.enqueue('talk_for_me', payload, key.id) != null) this.wake()
+    else if (this.store.enqueue('talk_for_me', payload, key.id) != null) { this.handed('other'); this.wake() }
   }
 
   /**
@@ -2968,8 +3450,9 @@ export class Bridge {
     const forHim = String(body.note_for_owner ?? '').replace(/\s+/g, ' ').trim().slice(0, 300)
     const w = this.talk.live(now)
     if (!w) throw new BridgeError(409, 'NOT sent: talk for me is not on any more (its time ended or he stopped it). Send them nothing. If something is left for him, tell him in one reply.')
-    const problem = replyProblem(text)
-    if (problem) throw new BridgeError(400, `NOT sent: ${problem}. Talk for me never sends money, codes, numbers or private details, and never agrees to payments, meetings or promises. Send a holding line instead ("Let me check and get back to you") with note_for_owner saying what they asked.`)
+    // his rule "Careful when talking for you" (on unless he switched it off): no money, codes, numbers, private details or promises
+    const problem = this.rule('talkCareful') ? replyProblem(text) : null
+    if (problem) throw new BridgeError(400, `NOT sent: ${problem}. Talk for me never sends money, codes, numbers or private details, and never agrees to payments, meetings or promises (his rule "Careful when talking for you"). Send a holding line instead ("Let me check and get back to you") with note_for_owner saying what they asked.`)
     this.requireSock()
     const c = this.talk.claimReply(w.id, now)
     if ('why' in c) {
@@ -3372,7 +3855,8 @@ export class Bridge {
     } else if (outcome.kind === 'dropped') {
       this.reactSelf(raw.key, '🗑️').catch(() => {})
       const who = [...new Set(outcome.drafts.flatMap(namesOf))].join(', ')
-      const text = outcome.drafts.every(isGroupChange) ? `${SEND_MARK} Dropped. Nothing was changed in ${who}.` : `${SEND_MARK} Dropped. Nothing was sent to ${who}.`
+      const text = outcome.drafts.every(isGroupChange) ? `${SEND_MARK} Dropped. Nothing was changed in ${who}.`
+        : outcome.drafts.every(d => d.items.every(i => i.kind === 'action')) ? `${SEND_MARK} Dropped. Nothing was done.` : `${SEND_MARK} Dropped. Nothing was sent to ${who}.`
       await this.sendSelf(text, undefined, 'msg', true).catch(() => {})
       for (const d of outcome.drafts) this.store.enqueue('draft_result', { code: d.code, cancelled: true, summary: `${text}\n${this.resultNote(d.code)}` })
     } else if (outcome.kind === 'which') {
@@ -3915,19 +4399,17 @@ export class Bridge {
       // No prefix and no reformatting: other people get exactly the approved text.
       createGroup: (name, jids) => this.createGroup(name, jids),
       manageGroup: m => this.manageGroup(m),
-      sendText: (jid, text, quote) => this.rawSend(jid, { text }, quote ? { quoted: { key: quote.key, message: { conversation: quote.text } } } : undefined, 'other'),
+      sendText: (jid, text, quote, mentions, mentionAll) => this.rawSend(jid, { ...withMentions(text, mentions), ...(mentionAll ? { mentionAll: true } : {}) }, quote ? { quoted: { key: quote.key, message: { conversation: quote.text } } } : undefined, 'other'),
+      // anything else WhatsApp does (src/lib/wa-actions.ts), exactly as he approved it
+      doAction: item => this.doAction(item),
       // A text message forwarded: WhatsApp shows "Forwarded" on it (Baileys copies the words and marks it).
       forward: (jid, key, text) => this.rawSend(jid, { forward: { key, message: { conversation: text } }, force: true }, undefined, 'other'),
       // A file exactly as he saw it in the check: if it changed since (size or time), it does not go.
+      // As WhatsApp's own kind (a photo, video, GIF, video note, audio, voice note, sticker or document; view once if he
+      // was shown so), with the bytes he was shown: a copy that changed does not go.
       sendFile: async (jid, f, caption, forwarded) => {
         const { buf } = await this.readApprovedFile(f)
-        const ext = extname(f.name).toLowerCase()
-        const ctx = forwarded ? { contextInfo: { isForwarded: true, forwardingScore: 1 } } : {}
-        const cap = caption ? { caption } : {}
-        const content = ['.jpg', '.jpeg', '.png', '.webp'].includes(ext) ? { image: buf, ...cap, ...ctx }
-          : ['.mp4', '.mov', '.m4v'].includes(ext) ? { video: buf, ...cap, ...ctx }
-            : { document: buf, fileName: f.name, mimetype: mimeFromExt(ext), ...cap, ...ctx }
-        return this.rawSend(jid, content, undefined, 'other')
+        return this.rawSend(jid, fileContent(f, buf, caption, !!forwarded), undefined, 'other')
       },
       react: (key, emoji) => this.rawSend(key.remoteJid, { react: { text: emoji, key } }, undefined, 'other'),
       // Read receipts for exactly the approved messages (blue ticks; this also marks them read on his
@@ -3967,38 +4449,76 @@ export class Bridge {
    * The bytes he is shown are copied into the bridge's own outbox at once and that copy is what goes: the file on disk can
    * change or be swapped after the check (a symlink, a hard link, the same size and time) and it would not matter.
    */
-  private async fileInfo(path: string, fromHistory = false): Promise<FileInfo> {
+  /**
+   * What may never go (src/lib/wa-files.ts refusedPath): the bridge's own folder (its media folder aside; the history
+   * copy only for a forward), hidden folders and files, logins and keys by name, the Library folder. The session's own
+   * folder counts its hidden folders from itself down.
+   */
+  private async guardCtx(fromHistory: boolean): Promise<GuardCtx> {
+    const real = async (p: string) => { try { return await realpath(resolve(p)) } catch { return resolve(p) } }
+    const state = [...new Set([resolve(this.d.stateDir), await real(this.d.stateDir)])]
+    const allow = state.flatMap(d => [join(d, 'media'), ...(fromHistory ? [join(d, 'history-copy')] : [])])
+    const roots = this.d.sessionHome ? [...new Set([resolve(this.d.sessionHome), await real(this.d.sessionHome)])] : []
+    return { home: await real(homedir()), stateDirs: state, allow, roots }
+  }
+
+  /**
+   * A file the session wants to send to someone: looked at off the main thread with a deadline (a file in a protected
+   * folder can wait on a macOS prompt), never anything the guard refuses, checked again with links followed.
+   * `fromHistory`: a photo or document the history helper just copied for a forward (its copy folder is allowed only then).
+   * The bytes are copied into the bridge's own outbox at once and hashed: that copy is what he is shown and what goes, so
+   * the file on disk can change or be swapped after the check (a symlink, a hard link, the same size and time) and it
+   * would not matter. `as` / `viewOnce`: how it goes (src/lib/wa-files.ts kindFor); `kind`: already known (a forward).
+   */
+  private async fileInfo(path: string, o: { fromHistory?: boolean; as?: unknown; viewOnce?: boolean; kind?: string; name?: string } = {}): Promise<FileInfo> {
+    const fromHistory = !!o.fromHistory
     return withDeadline((async () => {
       if (!isAbsolute(path)) throw new BridgeError(400, `give the file's full path: ${path.slice(0, 200)}`)
+      const guard = await this.guardCtx(fromHistory)
+      const asked = resolve(path)
+      const why = refusedPath(asked, guard)
+      if (why) throw new BridgeError(403, `refusing ${basename(asked)}: ${why}`)
       let abs: string
       try { abs = await realpath(path) } catch { throw new BridgeError(404, `file not found: ${path.slice(0, 200)}`) }
+      const why2 = refusedPath(abs, guard)
+      if (why2) throw new BridgeError(403, `refusing ${basename(asked)}: ${why2}`)
       const st = await stat(abs)
       if (!st.isFile()) throw new BridgeError(404, `not a file: ${path.slice(0, 200)}`)
       // a second name for the same data could be a login or a token under another name
       if (st.nlink > 1) throw new BridgeError(403, 'refusing a file that has another name somewhere (a hard link)')
-      const state = (await realpath(resolve(this.d.stateDir))) + sep
-      const allowed = abs.startsWith(state + 'media' + sep) || (fromHistory && abs.startsWith(state + 'history-copy' + sep) && basename(abs) !== 'ChatStorage.sqlite')
-      if (abs.startsWith(state) && !allowed) throw new BridgeError(403, 'refusing to send the bridge\'s own files')
       if (st.size > 64 * 1024 * 1024) throw new BridgeError(413, 'file over 64 MB')
-      const buf = await readFile(abs)
+      let buf: Buffer
+      try { buf = await readWhole(abs, 64 * 1024 * 1024, true) } catch (e) {
+        if (e instanceof FileError) throw new BridgeError(400, e.message)
+        throw new BridgeError(400, `could not open ${basename(asked)} (${(e as NodeJS.ErrnoException)?.code ?? 'error'})`)
+      }
+      const name = (o.name ?? basename(abs)).replace(/[\r\n\t/\\]+/g, ' ').trim().replace(/^\.+/, '').slice(0, 200) || basename(abs)
+      const ext = extname(name).toLowerCase() || extname(abs).toLowerCase()
+      let kind: string
+      try { kind = o.kind ?? kindFor(ext, buf, o.as) } catch (e) { throw new BridgeError(400, `${basename(asked)}: ${(e as Error).message}`) }
+      const problem = fileProblem(kind as any, undefined, !!o.viewOnce)
+      if (problem) throw new BridgeError(400, `${basename(asked)}: ${problem}`)
       const dir = join(this.d.stateDir, 'outbox', randomBytes(8).toString('hex'))
       mkdirSync(dir, { recursive: true, mode: 0o700 })
-      const copy = join(dir, basename(abs))
-      writeFileSync(copy, buf, { mode: 0o600 })
+      const copy = join(dir, name)
+      writeFileSync(copy, buf, { mode: 0o600, flag: 'wx' })
       const home = homedir()
       const folder = dirname(abs)
       const from = fromHistory ? undefined : folder === home ? '~' : folder.startsWith(home + sep) ? '~' + folder.slice(home.length) : folder
-      return { path: copy, name: basename(abs), size: buf.length, mtimeMs: Math.floor(st.mtimeMs), ...(from ? { from } : {}) }
+      return {
+        path: copy, name, size: buf.length, mtimeMs: Math.floor(st.mtimeMs), ...(from ? { from } : {}),
+        sha256: sha256(buf), kind, mimetype: kind === 'voice' ? 'audio/ogg; codecs=opus' : mimeOf(ext), ...(o.viewOnce ? { viewOnce: true as const } : {}),
+      }
     })(), FILE_READ_TIMEOUT_MS, () => new BridgeError(504, 'looking at that file took over 30 s (a macOS permission prompt for its folder may be waiting on the Mac)'))
   }
-  /** The approved file's bytes: the bridge's own copy, made when he was shown it. */
+  /** The approved file's bytes: the bridge's own copy, made when he was shown it, and still the bytes he was shown. */
   private async readApprovedFile(f: FileInfo): Promise<{ buf: Buffer }> {
     return withDeadline((async () => {
       const outbox = resolve(this.d.stateDir, 'outbox') + sep
       if (!resolve(f.path).startsWith(outbox)) throw new DraftError('this check was made before files were copied when shown; put it up again')
       let buf: Buffer
       try { buf = await readFile(f.path) } catch { throw new DraftError('the copy of the file is gone (over a week old?); not sent') }
-      if (buf.length !== f.size) throw new DraftError('the copy of the file does not match what you saw; not sent')
+      if (!sameAsShown(f, buf)) throw new DraftError('the copy of the file does not match what you saw; not sent')
       return { buf }
     })(), FILE_READ_TIMEOUT_MS, () => new DraftError('reading the file took over 30 s; not sent'))
   }
@@ -4010,26 +4530,251 @@ export class Bridge {
       try { if (Date.now() - statSync(join(dir, d)).mtimeMs > OUTBOX_KEEP_MS) rmSync(join(dir, d), { recursive: true, force: true }) } catch { /* next time */ }
     }
   }
-  /** Files and forwarded media in a send check, looked up before the check is built. */
-  private async prepare(items: any[]): Promise<{ files: Map<string, FileInfo>; media: Map<string, FileInfo>; tidy: boolean; groups: boolean; groupIds: Map<string, string[]> }> {
+  /**
+   * Files, forwarded media and what WhatsApp actions need, looked up before the check is built. `actions`: only for a
+   * check put up in his WhatsApp (draft); elsewhere an action is refused by buildItems before anything is looked up.
+   * Whatever the session sent as an action's `prepared` is thrown away first: only the bridge fills it in.
+   */
+  private async prepare(asked: any[], o: { actions?: boolean } = {}): Promise<{ files: Map<string, FileInfo>; media: Map<string, FileInfo>; tidy: boolean; groups: boolean; groupIds: Map<string, string[]>; actions: boolean; now: number }> {
     const files = new Map<string, FileInfo>()
     const media = new Map<string, FileInfo>()
+    // (anything but a list is refused by buildItems with the reason; nothing is looked up for it)
+    if (!Array.isArray(asked)) return { files, media, tidy: this.on('tidy'), groups: this.on('groupIntro'), groupIds: new Map(), actions: !!o.actions, now: this.now() }
+    for (const it of asked) if (it && typeof it === 'object') delete it.prepared
+    const items = expandItems(asked)
     for (const it of Array.isArray(items) ? items.slice(0, 60) : []) {
-      if (typeof it?.file === 'string' && !files.has(it.file)) {
-        try { files.set(it.file, await this.fileInfo(it.file)) } catch (e) { if (!(e instanceof BridgeError) || e.status !== 404) throw e }
+      const k = typeof it?.file === 'string' ? (it.action != null ? fileKey(it.file) : fileKey(it.file, it.as, it.view_once)) : ''
+      if (k && !files.has(k)) {
+        try { files.set(k, await this.fileInfo(String(it.file), it.action != null ? {} : { as: it.as, viewOnce: it.view_once === true })) } catch (e) { if (!(e instanceof BridgeError) || e.status !== 404) throw e }
       }
       if (typeof it?.forward === 'string' && this.on('tidy') && !media.has(it.forward)) {
-        // a photo, video or document is forwarded as its file (the copy the history helper makes); words go as words.
-        // Only those: a voice note or a sticker is never fetched (nor transcribed) just to be refused.
+        // a photo, video, GIF, document, voice note or sticker is forwarded as its file (the copy the history helper
+        // makes), the way WhatsApp itself forwards it; words go as words
         let kind: string | undefined
         try { kind = this.d.history!.messageKey(it.forward).media } catch { /* buildItems says what is wrong */ }
-        if (kind && ['image', 'video', 'document', 'gif'].includes(kind)) {
+        const as = kind ? FORWARD_KIND[kind] : undefined
+        if (as) {
           // only a file WhatsApp on this Mac has: never a download (and a request to the sender's phone) before his yes
-          try { media.set(it.forward, await this.fileInfo((await this.d.history!.media(it.forward, { fetch: false })).path, true)) } catch { /* not on this Mac: buildItems says so */ }
+          try {
+            const m = await this.d.history!.media(it.forward, { fetch: false, transcribe: false })
+            media.set(it.forward, await this.fileInfo(m.path, { fromHistory: true, kind: as, ...(as === 'document' && m.title ? { name: m.title } : {}) }))
+          } catch { /* not on this Mac: buildItems says so */ }
         }
       }
     }
-    return { files, media, tidy: this.on('tidy'), groups: this.on('groupIntro'), groupIds: await this.groupIds(items) }
+    if (o.actions) await this.prepareActions(items, files)
+    return { files, media, tidy: this.on('tidy'), groups: this.on('groupIntro'), groupIds: await this.groupIds(items), actions: !!o.actions, now: this.now() }
+  }
+
+  // ---- Everything else WhatsApp does: actions, lookups, statuses (16 Dec 2026, from the owner's own assistant) ----------
+
+  /**
+   * The lookups an action needs before it can be put in front of him: a file (shown to him before his yes), contact
+   * cards, invite links, communities, channels, people, refs from whatsapp_read. Sets each action item's `prepared`.
+   */
+  private async prepareActions(items: any[], files: Map<string, FileInfo>): Promise<void> {
+    const h = this.d.history
+    if (!h) return
+    const errors: string[] = []
+    let self: string | null = null
+    try { self = h.selfChat().ref } catch { /* not known yet */ }
+    const person = (n: unknown): Person => {
+      const c = h.resolveChat(String(n ?? ''))
+      if (c.isGroup) throw new ActionError(`"${n}" is a group, not a person`)
+      if (c.ref === self) throw new ActionError(`"${n}" is his own chat`)
+      return { name: c.name, jid: c.jid, ref: c.ref }
+    }
+    const people = (v: unknown, what: string) => {
+      const list = (Array.isArray(v) ? v : v == null ? [] : [v]).map(x => String(x).trim()).filter(Boolean)
+      if (list.length > 50) throw new ActionError(`${what}: at most 50 people`)
+      const out: Person[] = []
+      for (const n of list) { const p = person(n); if (!out.some(x => x.jid === p.jid)) out.push(p) }
+      return out
+    }
+    const sock = () => this.requireSock() as any
+    for (const [i, it] of items.entries()) {
+      if (!it || typeof it !== 'object' || it.action == null) continue
+      const p: ActionPrepared = {}
+      try {
+        const a = String(it.action)
+        if (it.file != null) {
+          const f = files.get(fileKey(it.file))
+          if (!f) throw new ActionError(`file not found or not readable: ${String(it.file).slice(0, 200)}`)
+          p.file = f
+        }
+        if (a === 'contact_card') {
+          const names = (Array.isArray(it.contacts) ? it.contacts : []).map((x: unknown) => String(x).trim()).filter(Boolean)
+          if (names.length > 10) throw new ActionError('at most 10 contact cards at once')
+          p.vcards = []
+          for (const n of names) {
+            const c = person(n)
+            const num = await this.phoneOf(c.jid)
+            if (!num) throw new ActionError(`WhatsApp on this Mac has no phone number for ${c.name}, so no card can be made`)
+            p.vcards.push({ name: c.name, vcard: `BEGIN:VCARD\nVERSION:3.0\nFN:${c.name.replace(/[\r\n;]/g, ' ')}\nTEL;type=CELL;type=VOICE;waid=${num}:+${num}\nEND:VCARD` })
+          }
+        }
+        if (a === 'group_invite_card') {
+          const g = h.resolveChat(String(it.group ?? ''))
+          if (!g.isGroup) throw new ActionError(`"${it.group}" is not a group`)
+          const code = await withDeadline(Promise.resolve(sock().groupInviteCode(g.jid)), 15_000, () => new ActionError('WhatsApp did not give the invite in time')).catch(e => {
+            if (e instanceof ActionError) throw e
+            throw new ActionError(`no invite for ${g.name}: only its admins can give one`)
+          }) as string | undefined
+          if (!code) throw new ActionError(`no invite for ${g.name} (only its admins can give one)`)
+          p.invite = { code, subject: g.name, jid: g.jid }
+        }
+        if (a === 'join_group' || a === 'community_join') {
+          const code = inviteCode(it.link)
+          const info = await withDeadline(Promise.resolve(sock()[a === 'join_group' ? 'groupGetInviteInfo' : 'communityGetInviteInfo']?.(code)), 15_000, () => new ActionError('WhatsApp did not answer about that link in time')) as any
+          if (!info) throw new ActionError('WhatsApp knows no group by that link')
+          p.invite = { code, subject: String(info?.subject ?? 'the group'), jid: String(info?.id ?? '') }
+        }
+        if (a.startsWith('community_') && a !== 'community_create' && a !== 'community_join') p.community = await this.communityByName(String(it.community ?? ''))
+        if (a === 'community_link') { const g = h.resolveChat(String(it.group ?? '')); if (!g.isGroup) throw new ActionError(`"${it.group}" is not a group`); p.group = { jid: g.jid, name: g.name } }
+        if (a === 'community_create_group') p.people = people(it.members, 'members')
+        if (a === 'community_members' || a === 'channel_admin') p.people = people(it.people ?? it.person, 'people')
+        if (a.startsWith('channel_') && a !== 'channel_create') p.channel = await this.channelOf(it.channel)
+        if (a === 'channel_react') { const post = this.refs.get<{ jid: string; serverId: string; text: string }>(String(it.post ?? ''), 'cp'); if (post.jid !== p.channel?.jid) throw new ActionError('that post is from another channel'); p.post = post }
+        if (a === 'join_requests' || a === 'community_requests') {
+          const kind = a === 'join_requests' ? 'jr' : 'cr'
+          const owner = a === 'join_requests' ? h.resolveChat(String(it.to ?? '')).jid : p.community!.jid
+          p.requests = []
+          for (const act of ['approve', 'reject'] as const) {
+            for (const ref of Array.isArray(it[act]) ? it[act] : []) {
+              const q = this.refs.get<any>(String(ref), kind)
+              if ((q.group ?? q.community) !== owner) throw new ActionError(`${ref} is a request for another ${a === 'join_requests' ? 'group' : 'community'}`)
+              p.requests.push({ jid: q.jid, name: q.name, action: act })
+            }
+          }
+        }
+        if (a === 'status_reply' || a === 'delete_status') {
+          const st = this.refs.status(String(it.status ?? ''))
+          let chatRef: string | undefined
+          try { chatRef = h.chatByJid(st.poster)?.ref } catch { /* not in his chats: counted as someone who never wrote */ }
+          const name = st.mine ? st.name : this.nameOfJid(st.poster)
+          p.status = { ...st, name: name.startsWith('someone ') ? st.name : name, ...(chatRef ? { chatRef } : {}) }
+        }
+        if (a === 'status') {
+          if (Array.isArray(it.audience)) p.audience = { people: people(it.audience, 'audience') }
+          else if (it.audience && typeof it.audience === 'object' && it.audience.recent_days != null) {
+            const days = Math.max(1, Math.min(Number(it.audience.recent_days) || 0, 365))
+            const ps: Person[] = []
+            // people who have written to him at some point: a status for "everyone this week" never goes to numbers he only
+            // ever wrote to (it would be a bulk message to people who never wrote, which the cold guard refuses)
+            for (const c of h.listChats({ kind: 'person', activeWithinDays: days, limit: 5000 })) {
+              try { const r = h.resolveChat(c.ref); if (!r.isGroup && r.ref !== self && h.newestIncomingId(r.ref) && !ps.some(x => x.jid === r.jid)) ps.push({ name: r.name, jid: r.jid, ref: r.ref }) } catch { /* a chat without a usable id */ }
+            }
+            p.audience = { people: ps, recentDays: days }
+          }
+        }
+      } catch (e) {
+        if (!(e instanceof ActionError) && !(e instanceof HistoryError) && !(e instanceof BridgeError)) log('action_prepare_failed', { error: String((e as Error)?.message ?? e).slice(0, 200) })
+        errors.push(`item ${i + 1} (${it.action}): ${String((e as Error)?.message ?? e)}`)
+      }
+      it.prepared = p
+    }
+    if (errors.length) throw new BridgeError(400, errors.join('\n'))
+  }
+
+  /** a person's phone number from their WhatsApp id (or the one WhatsApp maps a private id to), for a contact card */
+  private async phoneOf(jid: string): Promise<string | null> {
+    if (domainOf(jid) === 's.whatsapp.net') return bareUser(jid)
+    try { const pn = await (this.sock as any)?.signalRepository?.lidMapping?.getPNForLID?.(jid); if (pn) return bareUser(String(pn)) } catch { /* unknown */ }
+    return null
+  }
+
+  /** a person or group as he knows them: his chat's name, else the name they set (with a ~), never a number */
+  private nameOfJid(jid: string, pushName?: string): string {
+    const digits = (s: string) => (s.match(/\d/g) ?? []).length
+    try { const c = this.d.history?.chatByJid(jid); if (c?.name && digits(c.name) < 7) return c.name } catch { /* not in his chats */ }
+    // a name they set may be their number written out ("+1 555 010 0199"): seven digits or more is never shown
+    if (pushName && digits(String(pushName)) < 7) return `~${String(pushName).replace(/[\r\n]+/g, ' ').slice(0, 40)}`
+    return 'someone not in your chats'
+  }
+
+  private async communityByName(name: string): Promise<{ jid: string; name: string }> {
+    const sock = this.requireSock() as any
+    if (typeof sock.communityFetchAllParticipating !== 'function') throw new ActionError("this WhatsApp connection can't list communities")
+    const want = String(name ?? '').trim().toLowerCase()
+    if (!want) throw new ActionError('community: its exact name (whatsapp_read communities lists them)')
+    const all = Object.values(await withDeadline(Promise.resolve(sock.communityFetchAllParticipating()), 20_000, () => new ActionError('WhatsApp did not list his communities in time')) ?? {}) as any[]
+    const hits = all.filter(c => String(c.subject ?? '').toLowerCase() === want || c.id === name)
+    if (hits.length !== 1) throw new ActionError(hits.length ? `two communities are called "${name}"` : `no community of his is called "${name}" (whatsapp_read communities lists them)`)
+    return { jid: hits[0].id, name: hits[0].subject }
+  }
+
+  private async channelOf(v: unknown): Promise<{ jid: string; name: string }> {
+    if (/^ch\d+$/.test(String(v ?? '').trim())) return this.refs.get<{ jid: string; name: string }>(String(v), 'ch')
+    const sock = this.requireSock() as any
+    if (typeof sock.newsletterMetadata !== 'function') throw new ActionError("this WhatsApp connection can't look up channels")
+    const m = await withDeadline(Promise.resolve(sock.newsletterMetadata('invite', channelCode(v))), 20_000, () => new ActionError('WhatsApp did not answer about that channel in time')) as any
+    if (!m?.id) throw new ActionError('WhatsApp knows no channel by that link')
+    return { jid: m.id, name: m.name ?? m.thread_metadata?.name ?? 'the channel' }
+  }
+
+  /** A status someone posted (or he did, from his phone or from here): kept two days so it can be read and replied to. */
+  private keepStatus(raw: any): void {
+    try {
+      const ex = extract(raw.message)
+      if (ex.nonContent || raw.message?.protocolMessage) return
+      const fromMe = !!raw.key?.fromMe
+      const poster = String(fromMe ? this.selfJid ?? '' : raw.key?.participant ?? raw.participant ?? '')
+      if (!poster) return
+      const kind = ex.mediaType === 'image' ? 'image' : ex.mediaType === 'video' || ex.mediaType === 'gif' ? 'video' : ex.mediaType === 'ptt' || ex.mediaType === 'audio' ? 'voice' : 'text'
+      this.refs.saveStatus({ waId: String(raw.key.id), poster, name: fromMe ? 'you' : this.nameOfJid(poster, raw.pushName), kind, text: String(ex.body ?? ''), at: (tsOf(raw) || Math.floor(this.now() / 1000)) * 1000, mine: fromMe })
+    } catch (e) { log('status_keep_failed', { error: String((e as Error)?.message ?? e).slice(0, 120) }) }
+  }
+
+  /** One approved action, on his yes, exactly as stored. */
+  private async doAction(item: ActionItem): Promise<{ id?: string | null; told?: string }> {
+    const sock = this.requireSock()
+    return runAction(item, {
+      sock, selfJid: this.selfJid ?? '', now: () => this.now(),
+      send: (jid, content, opts) => this.rawSend(jid, content, opts, 'other'),
+      readFile: async f => (await this.readApprovedFile(f)).buf,
+      lastMessages: async (jid, chatRef) => {
+        const h = this.d.history
+        if (!h) return []
+        try { await historyRefresh(h) } catch { /* the copy we have */ }
+        const msgs = h.readChat(chatRef, { limit: 50 }).messages
+        const out: { key: any; messageTimestamp: number }[] = []
+        for (const m of [...msgs].reverse()) { // newest first, back to (and with) the newest one from them
+          let k
+          try { k = h.messageKey(m.ref) } catch { continue } // a notice has no key
+          if (k.type === 10) continue
+          out.unshift({ key: { ...k.key, remoteJid: jid }, messageTimestamp: k.ts ?? Math.floor(Date.parse(m.at) / 1000) })
+          if (!k.key.fromMe) break
+        }
+        return out
+      },
+      rememberStatus: (waId, audience, text, kind) => this.refs.saveStatus({ waId, poster: this.selfJid ?? '', name: 'you', kind, text, at: this.now(), mine: true, audience }),
+    })
+  }
+
+  /** whatsapp_read: looking things up on WhatsApp; nothing changes and nothing is sent. */
+  async waRead(what: string, args: Record<string, any>): Promise<unknown> {
+    const fn = Object.hasOwn(READS, what) ? READS[what] : undefined
+    if (!fn) throw new BridgeError(400, `"${what}" is not something I can look up: ${READ_NAMES.join(', ')}`)
+    const h = this.d.history
+    if (!h) throw new BridgeError(503, 'WhatsApp history is not readable on this Mac')
+    const sock = what === 'statuses' ? (this.sock as any) : this.requireSock()
+    try { await historyRefresh(h) } catch { /* the copy we have */ }
+    try {
+      return await withDeadline(fn(args && typeof args === 'object' ? args : {}, {
+        sock, refs: this.refs, now: () => this.now(),
+        nameOf: jid => this.nameOfJid(jid),
+        chatJid: (n, kind) => {
+          const c = h.resolveChat(String(n ?? '').trim())
+          if (kind === 'person' && c.isGroup) throw new ActionError(`"${n}" is a group, not a person`)
+          if (kind === 'group' && !c.isGroup) throw new ActionError(`"${n}" is not a group`)
+          return { jid: c.jid, name: c.name }
+        },
+        community: n => this.communityByName(n),
+      }), 30_000, () => new ActionError('WhatsApp did not answer in time'))
+    } catch (e) {
+      if (e instanceof ActionError || e instanceof HistoryError) throw new BridgeError(400, e.message)
+      throw e
+    }
   }
 
   /**
@@ -4113,7 +4858,8 @@ export class Bridge {
    * his yes. If he has ALREADY said yes to exactly these words (he saw them in a reply, then approved, and only
    * now does the session put them up), they go at once: he never approves the same words twice.
    */
-  async draft(items: any[], sendAtRaw?: unknown, more: { alternatives?: unknown; note?: unknown } = {}): Promise<{ code: string; preview: string; told?: string; sendAt?: number | null; when?: string; sent?: boolean; scheduled?: boolean }> {
+  async draft(items: any[], sendAtRaw?: unknown, more: { alternatives?: unknown; note?: unknown } = {}): Promise<{ code: string; preview: string; told?: string; sendAt?: number | null; when?: string; sent?: boolean; scheduled?: boolean; noAsk?: boolean }> {
+    const started = Date.now()
     if (!this.d.history) throw new BridgeError(503, 'WhatsApp history is not readable on this Mac')
     this.requireSock()
     let sendAt: number | null = null
@@ -4131,8 +4877,10 @@ export class Bridge {
     const u = this.unclaimed()
     try {
       // group admin: only here, where he reads the check in his own chat and says yes
-      const built = buildItems(items, this.d.history, { ...(await this.prepare(items)), manage: true })
+      // group admin and every other WhatsApp action: only here, where he reads the check in his own chat and says yes
+      const built = buildItems(items, this.d.history, { ...(await this.prepare(items, { actions: true })), manage: true })
       await this.refuseImpossibleChanges(built)
+      this.refuseCold(built) // cold messages in bulk: never, whatever his rules say, also on his yes
       const options = buildOptions(built, more.alternatives)
       this.refuseRepeatedGroup(built)
       // Exactly this went (or was approved for its time) a moment ago, on the yes in his latest message: putting it
@@ -4181,9 +4929,11 @@ export class Bridge {
         claimed = c.ok
         sawCheck = c.ok && !!t && waitingChecks(this.store).some(w => w.items.some(i => i.chatRef === t.chatRef))
       }
-      if (sendAt && sendAt - this.now() > OUTBOX_KEEP_MS - 24 * 3600_000 && built.some(i => i.kind === 'file' || (i.kind === 'forward' && i.file))) {
+      if (sendAt && sendAt - this.now() > OUTBOX_KEEP_MS - 24 * 3600_000 && built.some(i => i.kind === 'file' || (i.kind === 'forward' && i.file) || !!actionFile(i))) {
         throw new DraftError('a file can be set to go at most 7 days ahead')
       }
+      // the session's request is (nearly) over (big files, slow WhatsApp lookups): nothing put up or sent it won't hear of
+      if (Date.now() - started > DRAFTS_DEADLINE_MS - 10_000) throw new BridgeError(504, 'looking up the files and links took too long, so nothing was put up and nothing will be sent; try again with fewer or smaller files')
       d = createDraft(this.store, built, this.now(), Math.random, sendAt, { options, note: more.note == null ? null : String(more.note) })
     } catch (e) {
       if (e instanceof DraftError || e instanceof HistoryError) throw new BridgeError(400, e.message)
@@ -4202,7 +4952,24 @@ export class Bridge {
         return { code: d.code, preview, told, sent: !later, scheduled: later, ...(sendAt ? { sendAt, when: sayWhen(sendAt, this.now()) } : {}) }
       }
     }
-    const shown = await this.showDraft(d.code, false)
+    // He switched off "Ask before sending messages" (his rules, src/lib/rules.ts): it goes now (or is set for its time),
+    // with his first wording when there are several, and he is shown what went. Counted against his latest message, so
+    // the very same thing put up again a moment later is refused above ("exactly this went a moment ago"). Only what he
+    // asked for himself (hisOwnAsk): an EA sweep's reply, an add-on's task, talk for me or an agent's message still waits.
+    if (!this.rule('askMessages') && this.hisOwnAsk(d.items)) {
+      if (d.options?.length) this.store.chooseOption(d.code, d.options[0]!)
+      const later = !!d.sendAt && d.sendAt > this.now()
+      if (this.store.transition(d.code, 'pending', later ? 'scheduled' : 'sending', this.store.getMeta('his_last_id') || 'rule:askMessages')) {
+        const fresh = this.store.getDraft(d.code)!
+        const words = fresh.items.flatMap(i => (i.kind === 'text' ? i.messages : []))
+        log('draft_no_ask', { code: d.code, later })
+        const told = later ? await this.tellScheduled(fresh) : await this.sendApproved(fresh, undefined, words)
+        this.wake()
+        const preview = `SENT at once: he switched off "Ask before sending messages", so nothing waits for his yes. He has been told what went: ${told}`
+        return { code: d.code, preview, told, sent: !later, scheduled: later, noAsk: true, ...(sendAt ? { sendAt, when: sayWhen(sendAt, this.now()) } : {}) }
+      }
+    }
+    const shown = await this.showDraft(d.code, false, 'reply', { started, limitMs: DRAFTS_DEADLINE_MS })
     return sendAt ? { ...shown, sendAt, when: sayWhen(sendAt, this.now()) } : shown
   }
 
@@ -4276,6 +5043,7 @@ export class Bridge {
     let d: Draft
     try {
       const built = buildItems(body?.items, this.d.history, await this.prepare(body?.items))
+      this.refuseCold(built) // cold messages in bulk: never, also on his yes
       const options = buildOptions(built, body?.alternatives)
       this.refuseRepeatedGroup(built)
       for (const t of built) {
@@ -4691,6 +5459,7 @@ export class Bridge {
     let d: Draft
     try {
       const built = buildItems(body?.items, this.d.history, await this.prepare(body?.items))
+      this.refuseCold(built) // cold messages in bulk: never, also on his yes
       const options = buildOptions(built, body?.alternatives)
       this.refuseRepeatedGroup(built)
       for (const t of built) {
@@ -4721,7 +5490,7 @@ export class Bridge {
     this.phoneSent.push(t0)
     // never on an earlier yes, and shown as the bridge's (not the session's): only a yes of his after these words
     // reached his chat, with nothing else said since and no question of the session's open, sends them by itself
-    const shown = await this.showDraft(d.code, false, 'notice')
+    const shown = await this.showDraft(d.code, false, 'notice', { started: t0, limitMs: REQUEST_DEADLINE_MS })
     // the session hears of it once, so a "make it 8:30" or "what's this?" from him makes sense to it
     this.store.enqueue('draft_result', { code: d.code, phone: true, summary: `One of his Claude chats on this Mac (not you) put this up for his yes in his chat: ${summaryOf(d)} (ref ${d.code}). Leave it to him: his yes sends it, his no drops it. If he asks you to change it, put the corrected words up with send_check; if he asks you to drop it, send_check_drop with the ref. Don't mention it otherwise.` })
     this.wake()
@@ -4768,7 +5537,7 @@ export class Bridge {
    * (it may have answered the session's own question). Pointing at the check settles what the yes was about,
    * so the check goes out on that yes instead of being shown a second time.
    */
-  async showDraft(code: string, mayClaim = true, kind: 'reply' | 'notice' = 'reply'): Promise<{ code: string; preview: string; sent?: boolean; scheduled?: boolean }> {
+  async showDraft(code: string, mayClaim = true, kind: 'reply' | 'notice' = 'reply', req?: { started: number; limitMs: number }): Promise<{ code: string; preview: string; sent?: boolean; scheduled?: boolean }> {
     const d = this.store.getDraft(code)
     if (!d) throw new BridgeError(404, 'no such send check')
     if (d.status !== 'pending') throw new BridgeError(409, `send check ${code} is ${d.status}`)
@@ -4784,11 +5553,68 @@ export class Bridge {
         return { code, preview: told, sent: !out.scheduled.length, scheduled: !!out.scheduled.length }
       }
     }
+    // He sees each file itself before he can say yes to it (a photo as a photo, a voice note he can play), right above
+    // the words. If one can't be shown, nothing is put up at all.
+    const shownIds: string[] = []
+    if (d.items.some(i => !!fileOf(i))) {
+      this.showingFiles.set(d.code, { name: plain(namesOf(d).join(', '), 60), at: Date.now() })
+      try { shownIds.push(...await this.showFiles(d)) } catch (e) {
+        this.showingFiles.delete(d.code)
+        this.store.transition(d.code, 'pending', 'cancelled')
+        log('draft_files_not_shown', { code: d.code, error: String((e as Error)?.message ?? e).slice(0, 200) })
+        throw new BridgeError(502, `the file could not be shown to him first, so nothing was put up (${String((e as Error)?.message ?? e).slice(0, 160)}). Nothing was sent.`)
+      }
+      // the session's request is (nearly) over: no words it doesn't know about
+      if (req && Date.now() - req.started > req.limitMs - Math.min(10_000, req.limitMs / 10)) {
+        this.showingFiles.delete(d.code)
+        this.store.transition(d.code, 'pending', 'cancelled')
+        log('draft_files_too_slow', { code: d.code, ms: Date.now() - req.started })
+        throw new BridgeError(504, 'putting the files in his chat took too long, so the words were NOT put up and nothing will be sent; try a smaller file')
+      }
+    }
     const preview = renderPreview(d, this.now(), this.store.scheduledDrafts())
-    const ids = await this.sendSelf(preview, undefined, `preview:${d.code}`, true, kind) // the session's answer to him (a phone check: the bridge's)
+    let ids: string[]
+    try { ids = await this.sendSelf(preview, undefined, `preview:${d.code}`, true, kind) } // the session's answer to him (a phone check: the bridge's)
+    finally { this.showingFiles.delete(d.code) }
     this.store.setPreview(d.code, this.now(), ids[0] ?? null)
-    for (const id of ids.slice(1)) this.store.addPreviewMsg(d.code, id) // a long one goes out in pieces: any of them can be swiped
+    // a long one goes out in pieces, and its files above it: any of them can be swiped with a yes
+    for (const id of [...ids.slice(1), ...shownIds]) this.store.addPreviewMsg(d.code, id)
     return { code: d.code, preview }
+  }
+
+  /** checks whose files are being put in his chat right now (their words come after them), by code */
+  private showingFiles = new Map<string, { name: string; at: number }>()
+  /**
+   * His yes (or no) that lands while a check's files are still arriving, before its words: it approves nothing, not that
+   * check (he has not seen its words) and not an older one (he is looking at the new file).
+   */
+  private filesArriving(text: string): Outcome | null {
+    const s = [...this.showingFiles.values()].filter(x => Date.now() - x.at <= DRAFTS_DEADLINE_MS).at(-1)
+    if (!s) return null
+    const v = classify(text)
+    if (v.kind !== 'approve' && v.kind !== 'deny') return null
+    return { kind: 'told', text: `That came in while the file for ${s.name} was still arriving, so nothing was done. Say *yes* once you see the words under it.` }
+  }
+
+  /**
+   * The files of a check, each put in his own chat right before the words: a photo as a photo, a video, a voice note he
+   * can play, a document. Each one's line says whom it is for; the words under them say what goes. Returns their ids.
+   */
+  private async showFiles(d: Draft): Promise<string[]> {
+    const prefix = this.d.selfPrefix ?? ''
+    const ids: string[] = []
+    for (const item of d.items) {
+      const f = fileOf(item)
+      if (!f) continue
+      const { buf } = await this.readApprovedFile(f)
+      const what = item.kind === 'forward' ? `Forward for ${plain(item.name, 60)}` : item.kind === 'action' ? `For ${item.line.split('\n')[0]!.replace(/^\W+/u, '').slice(0, 80)}` : `${KIND_WORD[kindOf(f)].replace(/^./, c => c.toUpperCase())} for ${plain(item.name, 60)}`
+      const line = `${prefix}${SEND_MARK} ${what}, waiting for your yes`
+      // a voice note, audio or sticker can't carry words (the words below say which file it is); never view once to him
+      const content = fileContent({ ...f, viewOnce: undefined }, buf, line)
+      const id = await this.rawSend(this.selfJid!, content, undefined, 'notice')
+      if (id) ids.push(id)
+    }
+    return ids
   }
 
   /** The session lets a waiting check go (he said "forget it", or it was put up by mistake). Nothing is sent. */
@@ -4807,7 +5633,7 @@ export class Bridge {
       const t0 = Date.now()
       const route = `${req.method} ${(req.url ?? '/').split('?')[0]}`
       const long = route === 'GET /events'
-      const deadline = route === 'GET /history/media' ? MEDIA_DEADLINE_MS : REQUEST_DEADLINE_MS
+      const deadline = route === 'GET /history/media' ? MEDIA_DEADLINE_MS : route === 'POST /drafts' || route === 'POST /drafts/show' ? DRAFTS_DEADLINE_MS : REQUEST_DEADLINE_MS
       const work = long ? this.handle(req, res) : withDeadline(this.handle(req, res), deadline,
         () => new BridgeError(504, `bridge took over ${deadline / 1000} s on ${route}`))
       work.catch(e => {
@@ -4825,7 +5651,7 @@ export class Bridge {
     this.remindTimer = setInterval(() => void this.remindTick().catch(e => log('remind_tick_error', { error: String(e?.message ?? e).slice(0, 200) })), this.t.remindTickMs)
     this.remindTimer.unref()
     this.syncAddons()
-    return new Promise<void>(r => this.server!.listen(this.d.port, '127.0.0.1', () => r())).then(() => this.allOnAtStart()).then(() => this.startGateway())
+    return new Promise<void>(r => this.server!.listen(this.d.port, '127.0.0.1', () => r())).then(() => this.allOnAtStart()).then(() => this.yourChangesAtStart()).then(() => this.startGateway())
   }
 
   /** Alfred's A2A address: on with the part, on 127.0.0.1 only. A port already taken is logged, never fatal. */
@@ -4981,6 +5807,8 @@ export class Bridge {
         }
         return json(res, 200, { events: this.store.inboxAfter(after), status: this.status })
       }
+      case 'POST /gap':
+        return json(res, 200, { text: await this.gapReport(String(body.line ?? ''), String(body.message_id ?? '')) })
       case 'GET /laptop':
         return json(res, 200, { text: this.laptopStatus() })
       case 'POST /laptop': {
@@ -4994,6 +5822,23 @@ export class Bridge {
         await this.sendSelf(said, undefined, 'msg', true, 'notice')
         return json(res, 200, { text: `Done; the bridge told him: "${said}" Do not repeat it.` })
       }
+      case 'GET /rules':
+        return json(res, 200, { text: rulesText(this.settings.rules), rules: Object.fromEntries(RULE_NAMES.map(r => [r, this.rule(r)])) })
+      case 'POST /rules': {
+        // The session's change_rule: asking again (a rule back on) happens at once; switching a rule off is his alone,
+        // so the bridge puts it to him and waits for his plain yes (his typed "send without asking" never comes here:
+        // the bridge does that itself)
+        const r = ruleNamed(String(body.rule ?? ''))
+        if (!r) throw new BridgeError(400, `no rule called "${String(body.rule ?? '')}". Rules: ${RULE_NAMES.join(', ')}`)
+        const ask = body.ask !== false
+        if (!ask) {
+          if (!this.rule(r)) return json(res, 200, { text: `"${ruleLabel(r)}" is already off; nothing to ask.` })
+          return json(res, 200, { text: await this.askChoice('rule', r, false) })
+        }
+        const said = await this.applyChoice('rule', r, true, 'session')
+        await this.sendSelf(said, undefined, 'msg', true, 'notice')
+        return json(res, 200, { text: `${said} ${TOLD}` })
+      }
       case 'GET /settings':
         return json(res, 200, { text: this.settingsNow(), features: Object.fromEntries(FEATURE_NAMES.map(f => [f, this.on(f)])) })
       case 'POST /settings': {
@@ -5002,12 +5847,13 @@ export class Bridge {
         // so nothing the session read can turn back on what he switched off.
         const f = String(body.feature ?? '') as Feature
         if (!FEATURE_NAMES.includes(f)) throw new BridgeError(400, `no part called "${f}". Parts: ${FEATURE_NAMES.join(', ')}`)
+        // ON: only he switches a part on. In other words than "turn on X" (a voice note) the bridge asks him and waits for his yes.
         if (body.on === true) {
-          const label = CHAT_LABELS.find(([x]) => x === f)?.[1].replace(/ at 9$/, '').toLowerCase() ?? f
-          throw new BridgeError(403, `only he can switch a part on: ask him to type "turn on ${label}" (the bridge does it at once)`)
+          if (this.settings.features[f]) return json(res, 200, { text: `${labelOf(f)} is already switched on; nothing to ask.` })
+          return json(res, 200, { text: await this.askChoice('part', f, true) })
         }
         const was = this.settings
-        const said = await this.switchFeature(f, body.on === true)
+        const said = await this.switchFeature(f, body.on === true, 'session')
         await this.sendSelf(said, undefined, 'msg', true, 'notice')
         if (was !== this.settings) setTimeout(() => void this.d.afterSwitch?.(this.settings).catch(e => log('after_switch_failed', { error: String((e as Error).message).slice(0, 200) })), 300).unref()
         return json(res, 200, { text: `${said} ${TOLD}`, changed: was !== this.settings })
@@ -5017,7 +5863,7 @@ export class Bridge {
         // profile; he signs in and quits it, or it closes by itself after 10 minutes, the login kept.
         off('browser', 'the browser')
         if (!this.d.browser) throw new BridgeError(503, 'the browser is not set up on this Mac')
-        const u = signInUrl(String(body.url ?? ''))
+        const u = signInUrl(String(body.url ?? ''), { allowMoney: !this.rule('moneySites') })
         if ('error' in u) throw new BridgeError(400, u.error)
         // the window needs her at the Mac: never open it on a screen nobody is at
         const here = await this.d.atMac?.().catch(() => ({ at: true, why: 'unknown' })) ?? { at: true, why: 'not checked' }
@@ -5128,7 +5974,7 @@ export class Bridge {
         }
         if (this.keptReplies().length && this.status === 'connected') await this.flushKeptReplies() // the older kept ones go first
         let ids: string[]
-        try { ids = await this.sendSelf(text, body.replyTo) } catch (e) {
+        try { ids = await this.sendReplyWithGap(text, body.replyTo) /* a waiting gap line rides under it */ } catch (e) {
           if (!(e instanceof SendTimeout)) throw e
           return json(res, 200, { ids: [], note: 'WhatsApp did not confirm this reply within a minute; it may still arrive. Do not send it again right away (he would get it twice). If he still has no answer from you 10 minutes after his message, the bridge reminds you.' })
         }
@@ -5208,6 +6054,14 @@ export class Bridge {
       }
       case 'POST /drafts/drop':
         return json(res, 200, this.dropDraft(String(body.code ?? '').toUpperCase()))
+      case 'GET /wa/read': {
+        // whatsapp_read: looking things up on WhatsApp (privacy, blocked, a group's settings, communities, channels,
+        // statuses...); nothing changes and nothing is sent, so no yes
+        off('history', 'reading his chats')
+        let args: Record<string, any> = {}
+        try { args = JSON.parse(String(q('args') ?? '{}')) ?? {} } catch { throw new BridgeError(400, 'args must be JSON') }
+        return json(res, 200, await this.waRead(String(q('what') ?? ''), args))
+      }
       case 'GET /groups/invite':
         // group admin: read only (nothing changes, nobody is told); giving it to someone is a send check
         off('sendChecks', 'group admin')
@@ -5256,7 +6110,7 @@ export class Bridge {
       }
       case 'POST /drafts/show':
         this.thinkerSpoke()
-        return json(res, 200, await this.showDraft(String(body.code ?? '').toUpperCase()))
+        return json(res, 200, await this.showDraft(String(body.code ?? '').toUpperCase(), true, 'reply', { started: Date.now(), limitMs: DRAFTS_DEADLINE_MS })) // its files are shown again first
       case 'GET /drafts': {
         const d = this.store.getDraft(String(q('code') ?? '').toUpperCase())
         if (!d) throw new BridgeError(404, 'no such send check')
@@ -5506,6 +6360,24 @@ const REUPLOAD_MAX_MS = 45_000
 /** A voice note or other audio. */
 function isVoiceType(t: unknown): boolean {
   return t === 'ptt' || t === 'audio'
+}
+
+/** The file a check item carries, which he sees in his chat before his yes: a file, a forwarded photo or file, an action's photo. */
+function fileOf(i: DraftItem): FileInfo | null {
+  if (i.kind === 'file') return i.file
+  if (i.kind === 'forward') return i.file ?? null
+  return actionFile(i)
+}
+
+/** @Name in the words becomes WhatsApp's @<id> mention (the other side sees the name), with the ids listed. */
+export function withMentions(text: string, mentions?: { name: string; jid: string }[]): Record<string, unknown> {
+  if (!mentions?.length) return { text }
+  let t = text
+  for (const m of [...mentions].sort((a, b) => b.name.length - a.name.length)) {
+    const esc = m.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    t = t.replace(new RegExp(`@${esc}(?![\\p{L}\\p{N}_])`, 'giu'), `@${m.jid.split('@')[0]!.split(':')[0]}`) // "@Maya" never inside "@Mayank"
+  }
+  return { text: t, mentions: mentions.map(m => m.jid) }
 }
 
 /** What is kept of a quote: never the quoted proto (it holds file keys and bytes), and "[ptt]" said in words. */
@@ -5929,6 +6801,10 @@ async function main(): Promise<void> {
     // Alfred's own A2A address, only while the part (Agent-to-agent) is on: 127.0.0.1, the bridge's port + 2, its own token
     a2aGateway: gatewayDeps(settings, STATE_DIR, DEFAULT_PORT),
     historyReady: () => existsSync(join(STATE_DIR, 'history-helper.sock')),
+    // tell the Alfred team: only a real install asks and sends (a stand-in or a test never reaches the makers)
+    gapUrl: STANDIN || process.env.CLAUDE_WA_NO_CONFIG ? null : PRODUCT.gapReports ?? null,
+    peopleDir: join(HOME_DIR, 'people'),
+    sessionHome: HOME_DIR,
     agentSources: { selfCwds: [process.env.CLAUDE_WA_HOME ?? ''] },
     // message from your Claude: the hooks' own key, and where his Claude Code keeps its chat records
     terminalKey: loadOrCreateToken(STATE_DIR, 'terminal-key'),

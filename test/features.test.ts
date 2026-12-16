@@ -196,6 +196,8 @@ test('0.6.1: a settings file from before reads as every part on and is due its o
 const WHATSNEW = readFileSync(new URL('../WHATSNEW.md', import.meta.url), 'utf8')
 const newsOf = (v: string) => `Updated to ${v}. What's new:\n` + (WHATSNEW.split(/\n(?=## )/).find(s => s.startsWith(`## ${v}\n`)) ?? '').split('\n').slice(1).filter(l => l.trim()).map(l => l.replace(/^[-*] /, '• ')).slice(0, 4).join('\n')
 const NEWS = newsOf(ALL_ON_RELEASE)
+// what the phone shows: the bridge puts a blank line before every bullet (owner, 16 Dec 2026: "give one line spacing")
+const phone = (t: string) => t.replace(/\n+(?=• )/g, '\n\n')
 // 0.6.1 goes out inside 0.7.0 (the owner: "wait and send the combined one"); its second line asks about the Chrome logins
 // (test/browser.test.ts). These bridges have no browser, so the bridge takes that line out: he gets the switch-on line.
 const NEWS_ALL_ON = `Updated to ${ALL_ON_RELEASE}. What's new:\n• ${allOnLine()}`
@@ -236,7 +238,7 @@ test('0.6.1: an install from before gets every part on at its first start, hears
   try {
     await until(() => toSelf(b.sock).length >= 1)
     await tick(150)
-    assert.deepEqual(toSelf(b.sock), [`⚛️ ${NEWS_ALL_ON}`], 'once: the bridge does not say it again itself')
+    assert.deepEqual(toSelf(b.sock), [`⚛️ ${phone(NEWS_ALL_ON)}`], 'once: the bridge does not say it again itself')
     assert.ok(readAllOn(dir)!.toldAt)
     assert.equal(allOnUntold(dir, 'people'), false, 'told: people notes may read tonight')
     // later he turns people notes off: it sticks
@@ -263,7 +265,7 @@ test('0.6.1: an install that skips 0.6.1 (straight to a later version) still hea
   try {
     await until(() => toSelf(b.sock).length >= 2)
     await tick(100)
-    assert.deepEqual(toSelf(b.sock), ["⚛️ Updated to 9.9.9. What's new:\n• A small fix so WhatsApp works every time.", `⚛️ ${allOnLine()}`])
+    assert.deepEqual(toSelf(b.sock), [phone("⚛️ Updated to 9.9.9. What's new:\n• A small fix so WhatsApp works every time."), `⚛️ ${allOnLine()}`])
     assert.equal(allOnUntold(dir, 'people'), false)
   } finally { await b.bridge.stop() }
   const c = await startAfterUpdate(dir, true, { allOnLineAfterMs: 50 })
@@ -298,7 +300,7 @@ test('0.6.1: a 0.6.0 install that already had every part on is left as it was an
     const c = await startAfterUpdate(dir, ready)
     try {
       await until(() => toSelf(c.sock).length >= 1)
-      assert.deepEqual(toSelf(c.sock), [`⚛️ Updated to ${ALL_ON_RELEASE}. What's new:\n• A small fix so WhatsApp works every time.`], `${what}: the rest of the news still goes`)
+      assert.deepEqual(toSelf(c.sock), [phone(`⚛️ Updated to ${ALL_ON_RELEASE}. What's new:\n• A small fix so WhatsApp works every time.`)], `${what}: the rest of the news still goes`)
     } finally { await c.bridge.stop() }
   }
   // old chats off by his choice while they could be read: they go on, and he hears it
@@ -308,7 +310,7 @@ test('0.6.1: a 0.6.0 install that already had every part on is left as it was an
   await a.bridge.stop()
   updatedTo(dir)
   const b = await startAfterUpdate(dir, true)
-  try { await until(() => toSelf(b.sock).length >= 1); assert.deepEqual(toSelf(b.sock), [`⚛️ ${NEWS_ALL_ON}`]) } finally { await b.bridge.stop() }
+  try { await until(() => toSelf(b.sock).length >= 1); assert.deepEqual(toSelf(b.sock), [`⚛️ ${phone(NEWS_ALL_ON)}`]) } finally { await b.bridge.stop() }
   // a brand-new install (no settings file until setup saves one): never due
   const fresh = tmp()
   assert.equal(allOnDue(fresh), null)

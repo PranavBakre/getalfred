@@ -1,6 +1,12 @@
 # What's new
 One section per release. After an update, the first lines of its section reach the person once on WhatsApp.
 
+## 0.10.0
+- You can now change how I work. Type "rules" to see what I ask you about before doing things, and turn any of it off, even by voice note.
+- Tired of saying yes before every message I send? Tell me "send without asking" and I'll send right away.
+- I can do a lot more on WhatsApp now: forward messages, send photos and files, make polls, and mute or archive chats. Just ask.
+- Fixed: if you chatted with Meta AI in WhatsApp, I sometimes answered too. Not anymore.
+
 ## 0.9.2
 
 ## 0.9.1

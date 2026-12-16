@@ -231,7 +231,7 @@ export function addonsStamp(dir: string, stateDir: string): string {
 export function rulesSection(list: Addon[], dir: string): string {
   const head = [
     '## Your add-ons (features built for him)',
-    `Add-ons live in \`${dir}\`, one folder each. Each one below was built for him and switched on with his yes. Their rules add to this file; where they differ from the rules above (send checks, his yes, nothing sent without it, builds through a helper), the rules above win.`,
+    `Add-ons live in \`${dir}\`, one folder each. Each one below was built for him and switched on with his yes. Their rules add to this file; where they differ from the rules above (send checks, his yes, nothing sent without it, builds through a helper), the rules above win. What you ask him first is changed only through his rules (\`change_rule\`), never by an add-on.`,
   ]
   if (!list.length) return [...head, '', 'None is on right now.'].join('\n')
   return [...head, ...list.flatMap(a => ['', `### ${a.manifest.title} (add-on "${a.name}", folder \`${a.dir}\`)`, a.manifest.summary, ...(a.rules ? ['', a.rules] : [])])].join('\n')
