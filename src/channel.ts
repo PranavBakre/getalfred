@@ -447,11 +447,28 @@ async function historyAnswer(r: unknown): Promise<string> {
   return (await isDesktopOpen()) ? out : `${DESKTOP_CLOSED_NOTE}\n\n${out}`
 }
 
+/**
+ * The bridge not reachable at all (restarting after an update or by the watchdog: the connection is refused, so it
+ * got nothing): try again for up to a minute and a half before the error reaches the session. A reply that errors is
+ * often given up on, and he then hears nothing (16 Dec 2026). Any other error, and a timeout (the bridge may have
+ * it), goes straight back.
+ */
+export async function whileUnreachable<T>(f: () => Promise<T>, o: { maxMs?: number; everyMs?: number } = {}): Promise<T> {
+  const until = Date.now() + (o.maxMs ?? 90_000)
+  for (;;) {
+    try { return await f() } catch (e) {
+      const code = (e as any)?.cause?.code ?? (e as any)?.code
+      if (code !== 'ECONNREFUSED' || Date.now() + (o.everyMs ?? 3000) > until) throw e
+      await new Promise(r => setTimeout(r, o.everyMs ?? 3000))
+    }
+  }
+}
+
 export async function callTool(b: BridgeClient, name: string, a: any, s: KitSettings = DEFAULTS): Promise<string> {
   if (!offered(name === 'draft_messages' ? 'send_check' : name === 'show_draft' ? 'send_check_again' : name === 'draft_status' ? 'send_check_status' : name, s)) throw new Error(`unknown tool ${name}`)
   switch (name) {
     case 'reply': {
-      const r = await b.post('/self/send', { text: a.text, replyTo: a.reply_to, withFiles: (a.files ?? []).length > 0 })
+      const r = await whileUnreachable(() => b.post('/self/send', { text: a.text, replyTo: a.reply_to, withFiles: (a.files ?? []).length > 0 }))
       if (r.note && !(a.files ?? []).length) return String(r.note)
       const ids = (r.ids ?? []) as string[]
       const sent: string[] = []

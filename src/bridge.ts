@@ -36,6 +36,7 @@ import {
 } from './lib/drafts.ts'
 import { lastActivity } from './lib/idle.ts'
 import { handedOverSeqs, queueState } from './lib/watchdog.ts'
+import { type NoAnswerState, decideNoAnswer, nudgeNote, stillWorkingLine } from './lib/no-answer.ts'
 import { CLAUDE_BIN, ClaudeAuth, TOKEN_FILE, makePicker, type Picker } from './lib/reactpick.ts'
 import { ccdState } from './lib/ccd.ts'
 import { CLAUDE_CONFIG_DIR, CONFIG_FILE_PATH, isMain, KIT_DIR, PORT, STANDIN, STATE_DIR, TMUX_NAME } from './lib/paths.ts'
@@ -1951,6 +1952,7 @@ export class Bridge {
       this.store.setMeta('logout_notified', '')
       log('connected', { me: this.me ? redact(this.selfJid!) : null })
       this.reportStuckDrafts()
+      void this.flushKeptReplies()
       void this.tellVoiceReady()
       void this.tellWhatsNew().then(() => { this.tellAllOnLate(); this.resumeVaultInstall(); return this.tellAddonSkips() })
     } else if (u.connection === 'close') {
@@ -3238,6 +3240,47 @@ export class Bridge {
     throw new BridgeError(400, 'action must be start, note or done')
   }
 
+  /** A reply the session wrote while WhatsApp was down: kept on disk (at most 10, newest kept) until the link is back. */
+  private keepReply(text: string, replyTo?: string): void {
+    const kept = this.keptReplies()
+    kept.push({ text, replyTo: replyTo ? String(replyTo) : undefined, at: this.now() })
+    this.store.setMeta('kept_replies', JSON.stringify(kept.slice(-10)))
+    log('reply_kept', { n: kept.length, status: this.status })
+  }
+  private keptReplies(): { text: string; replyTo?: string; at: number }[] {
+    try { const k = JSON.parse(this.store.getMeta('kept_replies') ?? '[]'); return Array.isArray(k) ? k : [] } catch { return [] }
+  }
+  private flushingKept: Promise<void> | null = null
+  /** Connected again: the kept replies go, oldest first (a caller during a flush waits for the same one). */
+  private flushKeptReplies(): Promise<void> {
+    this.flushingKept ??= this.flushKept().finally(() => { this.flushingKept = null })
+    return this.flushingKept
+  }
+  private async flushKept(): Promise<void> {
+    for (;;) {
+      const kept = this.keptReplies()
+      const k = kept[0]
+      if (!k || this.status !== 'connected') return
+      if (this.now() - k.at < 6 * 3600_000) {
+        try { await this.sendSelf(k.text, k.replyTo); log('kept_reply_sent', { waitedS: Math.round((this.now() - k.at) / 1000) }) } catch (e) {
+          // WhatsApp down again before anything went: keep it for the next connect. Anything else (a send that timed
+          // out may still land, a long reply may be half sent): never sent twice, so it is let go and the session told.
+          const down = e instanceof BridgeError && e.status === 503
+          log('kept_reply_failed', { kept: down, error: String((e as Error)?.message ?? e).slice(0, 200) })
+          if (down) return
+          this.store.enqueue('bridge_note', { summary: `A reply you wrote while WhatsApp was down may not have reached him (WhatsApp did not confirm it): "${k.text.replace(/\s+/g, ' ').slice(0, 300)}". Send it again only if read_chat shows it is not there.` })
+          this.wake()
+        }
+      } else {
+        log('kept_reply_too_old', {})
+        this.store.enqueue('bridge_note', { summary: `A reply you wrote over 6 hours ago, while WhatsApp was down, was never sent (too old now): "${k.text.replace(/\s+/g, ' ').slice(0, 300)}". If it still matters, send him what is true now.` })
+        this.wake()
+      }
+      // drop exactly the one handled (a reply kept meanwhile stays behind it)
+      this.store.setMeta('kept_replies', JSON.stringify(this.keptReplies().filter(x => !(x.at === k.at && x.text === k.text))))
+    }
+  }
+
   /** Every minute: one progress line for a job he has not heard about in a while; jobs whose session died. */
   private async boardTick(): Promise<void> {
     const now = this.now()
@@ -3254,11 +3297,45 @@ export class Bridge {
       if (this._status === 'connected') void this.tellAddonSkips()
     }
     if (this._status !== 'connected') return
+    if (this.keptReplies().length) await this.flushKeptReplies() // one that failed at the reconnect goes now
     for (const j of this.board.open()) {
       if (j.state !== 'running' || now - Math.max(j.startedAt, j.toldAt ?? 0) < this.t.progressMs) continue
       if (j.quietTold >= this.t.maxQuietLines) continue // no new note since the last lines: said enough
       if (await this.sayTalk(progressLine(j, now))) this.board.told(j.id, now)
     }
+    await this.noAnswerTick(now)
+  }
+
+  /**
+   * His newest message has had no answer for a while (src/lib/no-answer.ts): a plain "still working" line to him while
+   * the session works on it, or one note to an idle session that has left it unanswered.
+   */
+  private async noAnswerTick(now: number): Promise<void> {
+    if (this.spell) return // Claude can't answer right now and he was told so
+    const q = queueState(this.store.db, null)
+    const u = q.unanswered.at(-1)
+    let prev: NoAnswerState | null = null
+    try { prev = JSON.parse(this.store.getMeta('no_answer') ?? 'null') } catch { /* start fresh */ }
+    if (!u) { if (prev) this.store.setMeta('no_answer', 'null'); return }
+    if (now - u.at < 10 * 60_000 && (!prev || prev.id !== u.id)) return // too early to look (saves the turn check)
+    // a bridge question or check of its own is the last thing he got (an email check, a login offer, the laptop
+    // updates ask, "which one?"): his next word answers it, so no line on top of it and no nudge to talk over it
+    const tag = this.store.getMeta('last_self_tag') ?? 'msg'
+    if (tag !== 'msg' && tag !== 'reminder' && !tag.startsWith('preview:')) return
+    const talkRow = this.store.db.prepare("SELECT MAX(at) AS t FROM sent_ids WHERE kind='talk'").get() as any
+    const lastTalkAt = Math.max(this.lastTalkAt, Number(talkRow?.t ?? 0) || 0) || null
+    const jobs = this.board.open().some(j => j.state === 'running' && j.startedAt >= u.at - 60_000)
+    const working = jobs ? true : await this.turnNow()
+    const { action, state } = decideNoAnswer({ now, target: { id: u.id || `seq${u.seq}`, at: u.at }, lastTalkAt, working, prev })
+    if (action.do === 'line') {
+      if (!(await this.sayTalk(stillWorkingLine(action.ageMs)))) return // not sent: tried again next minute (state not saved)
+      log('no_answer_line', { ageMin: Math.round(action.ageMs / 60_000), n: state?.lines })
+    } else if (action.do === 'nudge') {
+      this.store.enqueue('bridge_note', { summary: nudgeNote(action.ageMs, u.text) })
+      this.wake()
+      log('no_answer_nudge', { ageMin: Math.round(action.ageMs / 60_000) })
+    }
+    this.store.setMeta('no_answer', JSON.stringify(state))
   }
 
   /** An approved check goes out now: send, then one line to him and the same to the session. Returns that line. */
@@ -5043,7 +5120,18 @@ export class Bridge {
           log('second_greeting_dropped', {})
           return json(res, 200, { ids: [], note: 'NOT sent: he already got a greeting for his "hey" a moment ago, and two in a row read as a glitch. Say nothing more until he writes again.' })
         }
-        const ids = await this.sendSelf(text, body.replyTo)
+        // WhatsApp down on this Mac (reconnecting): nothing was sent, so the reply is kept and goes by itself once the
+        // link is back, instead of an error the session may give up on (16 Dec 2026: four hours of silence).
+        if (this.status !== 'connected' && this.status !== 'logged_out' && text.trim() && !body.withFiles) {
+          this.keepReply(text, body.replyTo)
+          return json(res, 200, { ids: [], note: `NOT sent yet: WhatsApp on this Mac is ${this.status}. Your reply is kept and goes to him by itself, in order, as soon as it is back. Do not send it again.` })
+        }
+        if (this.keptReplies().length && this.status === 'connected') await this.flushKeptReplies() // the older kept ones go first
+        let ids: string[]
+        try { ids = await this.sendSelf(text, body.replyTo) } catch (e) {
+          if (!(e instanceof SendTimeout)) throw e
+          return json(res, 200, { ids: [], note: 'WhatsApp did not confirm this reply within a minute; it may still arrive. Do not send it again right away (he would get it twice). If he still has no answer from you 10 minutes after his message, the bridge reminds you.' })
+        }
         this.noteGreeting(text)
         return json(res, 200, { ids })
       }

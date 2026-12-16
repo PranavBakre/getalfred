@@ -323,7 +323,7 @@ test('a slow send times out for the caller but the next send still waits; its la
     const first = http('POST', '/self/send', { text: 'slow one' })
     await tick(5)
     const second = http('POST', '/self/send', { text: 'next' })
-    assert.equal((await first).status, 500)
+    assert.match((await first).body.note, /may still arrive/) // 0.9.2: a note, not an error
     await second.catch(() => {})
     await tick(400)
     assert.equal(sock.maxInFlight, 1, 'never two sends at once')

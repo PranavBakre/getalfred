@@ -221,11 +221,11 @@ test('bridge: reactions are not replies; health shows what is unanswered, link s
 
     bridge.sendTimeoutMs = 30
     sock.delayMs = 400 // a hung send
-    assert.equal((await http('POST', '/self/send', { text: 'a' })).status, 500)
+    assert.match((await http('POST', '/self/send', { text: 'a' })).body.note, /may still arrive/) // 0.9.2: a note, not an error the session gives up on
     let hh = (await http('GET', '/health')).body
     assert.equal(hh.sendTimeoutsInARow, 1)
     assert.ok(hh.sendRunningForMs >= 30, 'the hung send is visible, timed from its start')
-    assert.equal((await http('POST', '/self/send', { text: 'b' })).status, 500, 'gives up waiting in the queue')
+    assert.match((await http('POST', '/self/send', { text: 'b' })).body.note, /may still arrive/, 'gives up waiting in the queue')
     assert.equal((await http('GET', '/health')).body.sendTimeoutsInARow, 1, 'a send that never started is not counted')
     sock.delayMs = 0
     await until(() => bridge.sendTimeoutsInARow === 0 && bridge.sendStartedAt == null, 3000)
