@@ -18,6 +18,7 @@ import { readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path'
 import { type InboundEvent, decide, tsOf } from './lib/inbound.ts'
+import { BotSends, watchBotSends } from './lib/ai-bots.ts'
 import { normalize } from './lib/approval.ts'
 import { extract } from './lib/text.ts'
 import { type Me, bareUser, domainOf, meFromSockUser, redact } from './lib/jid.ts'
@@ -226,6 +227,8 @@ export type SockLike = {
   end?(err?: Error): void
   requestPairingCode?(phone: string): Promise<string>
   authState?: any
+  /** the raw WhatsApp connection: 'CB:message' gives each message as it arrives, before the library decodes it (ai-bots.ts) */
+  ws?: { on(event: string, fn: (node: any) => void): void }
 }
 
 /** A group as WhatsApp lists it (Baileys' groupMetadata): `restrict` = only admins edit its info; `memberAddMode` = anyone in it may add people. */
@@ -508,6 +511,8 @@ export class Bridge {
   private readAt = new Map<string, number>()
   /** his messages being handled right now (WhatsApp can deliver one twice while a voice note is still being transcribed) */
   private processing = new Set<string>()
+  /** ids of messages he sent to an AI bot (Muse, Meta AI): never his asks to Alfred */
+  private botSends = new BotSends(() => this.now())
   private backoffMs = 1000
   private staleSkipped = 0
   private staleTimer: NodeJS.Timeout | null = null
@@ -1927,6 +1932,8 @@ export class Bridge {
     const sock = await this.d.makeSocket()
     this.sock = sock
     sock.ev.on('connection.update', (u: any) => this.onConnection(sock, u))
+    // before messages.upsert: what he sends to an AI bot (Muse, Meta AI) is filed under his own chat by the library
+    if (!watchBotSends(sock.ws, this.botSends)) log('bot_watch_missing', {})
     sock.ev.on('messages.upsert', (u: any) => {
       this.onUpsert(u).catch(e => log('upsert_error', { error: String(e?.message ?? e) }))
     })
@@ -1993,6 +2000,7 @@ export class Bridge {
       isEcho: id => this.store.wasSent(id),
       selfPrefix: this.d.selfPrefix ?? '',
       notBefore: Math.max(first - 60, nowS - STALE_WINDOW_S),
+      isToBot: id => this.botSends.has(id),
     })
     if (!dec.accept) {
       // Talk for me: the one person of a live window may reach the session (nobody else ever does).

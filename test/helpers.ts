@@ -80,6 +80,10 @@ export class FakeSock implements SockLike {
   private n = 0
   ev = { on: (e: string, f: (a: any) => void) => { (this.handlers[e] ??= []).push(f) } }
   emit(e: string, a: any) { for (const f of this.handlers[e] ?? []) f(a) }
+  /** the raw connection: Baileys emits 'CB:message' with each message stanza before it decodes it */
+  rawHandlers: Record<string, ((n: any) => void)[]> = {}
+  ws = { on: (e: string, f: (n: any) => void) => { (this.rawHandlers[e] ??= []).push(f) } }
+  emitRaw(e: string, n: any) { for (const f of this.rawHandlers[e] ?? []) f(n) }
   async sendMessage(jid: string, content: any, opts?: any) {
     this.inFlight++
     this.maxInFlight = Math.max(this.maxInFlight, this.inFlight)

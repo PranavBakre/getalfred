@@ -23,6 +23,8 @@ export type DecideCtx = {
   selfPrefix: string
   /** messages older than this (unix seconds) are history replay, not new input */
   notBefore: number
+  /** true for a message he sent to an AI bot (Meta AI, Muse ...): WhatsApp's library files those under his own chat (ai-bots.ts) */
+  isToBot?: (id: string) => boolean
 }
 
 export function tsOf(raw: any): number {
@@ -41,6 +43,8 @@ export function decide(raw: any, ctx: DecideCtx): Decision {
   if (isBroadcastLike(chatJid)) return { accept: false, reason: 'broadcast' }
   if (isGroup(chatJid)) return { accept: false, reason: 'group' }
   if (!isSelfChat(chatJid, ctx.me)) return { accept: false, reason: 'not_self_chat' }
+  // A message he sent to an AI bot looks exactly like one typed here (same chat, fromMe): never his ask to Alfred.
+  if (ctx.isToBot?.(key.id)) return { accept: false, reason: 'to_ai_bot' }
   // In the self chat everything he types is fromMe. A fromMe:false row there is
   // another device's history noise (a trap an earlier bot fell into), never a fresh message.
   if (!key.fromMe) return { accept: false, reason: 'not_from_me' }
