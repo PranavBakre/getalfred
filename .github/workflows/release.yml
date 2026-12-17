@@ -26,8 +26,10 @@ jobs:
   # for a token that publishes getalfred.
   test:
     if: github.repository == 'udayanwalvekar/getalfred'
-    # Alfred is a Mac program: its tests use macOS's own tools (plutil, zsh, tar, the Security framework's paths)
-    runs-on: macos-latest
+    # Alfred is a Mac program: its tests use macOS's own tools (plutil, zsh, tar, the Security framework's paths).
+    # macos-15, not macos-latest: on 17 Dec 2026 macos-latest (macos-26-arm64) gave 0.11.2's run no runner four times in
+    # 80 minutes.
+    runs-on: macos-15
     timeout-minutes: 40
     outputs:
       version: ${{ steps.version.outputs.version }}
