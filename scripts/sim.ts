@@ -103,6 +103,8 @@ if (flags.includes('--mac-standin')) {
     },
   })
 }
+// the phone alert's test push: only logged, never posted (a stand-in never reaches ntfy or any phone)
+deps.phoneAlertFetch = async (url: unknown, init: any) => { log('sim_phone_alert', { server: String(url), push: JSON.parse(String(init?.body ?? '{}')) }); return new Response('{}', { status: 200 }) }
 // voice notes: the stand-in hears exactly what POST /voice says (no audio is made and no speech model runs)
 let heardNext = ''
 deps.downloadMedia = async () => Buffer.from('stand-in voice note')

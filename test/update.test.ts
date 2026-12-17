@@ -84,7 +84,7 @@ test('every part is on for a new install (0.6.0); an install from before 0.6.1 g
   const features = JSON.parse(saved(fresh)).features
   assert.deepEqual(Object.keys(features).filter(f => !features[f]), [], 'a new install: every part on')
   assert.equal(JSON.parse(saved(fresh)).version, 2, 'saved as version 2: the one-time switch-on never touches it')
-  for (const h of ['## Build your own feature: add-ons', '## People notes: who is who in his chats', '## Talk for me: replying to one person']) {
+  for (const h of ['## Build your own feature: add-ons', '## People notes: who is who in his chats', '## Talk for me: chatting with one person']) {
     assert.ok(readFileSync(join(fresh.app, 'home', 'CLAUDE.md'), 'utf8').includes(h), `the session reads: ${h}`)
   }
   // made by a version from before 0.6.1 (0.5.0 started these four off at one time or another): its setup saved every
@@ -111,7 +111,7 @@ test('every part is on for a new install (0.6.0); an install from before 0.6.1 g
   // on."), so the session's rules made during the update already have them; the bridge saves the file as version 2 at
   // its first start (test/features.test.ts plays that start), which never comes in this sandbox
   const rules = readFileSync(join(before.app, 'home', 'CLAUDE.md'), 'utf8')
-  for (const h of ['## Build your own feature: add-ons', '## People notes: who is who in his chats', '## Talk for me: replying to one person']) assert.ok(rules.includes(h), `the session now reads: ${h}`)
+  for (const h of ['## Build your own feature: add-ons', '## People notes: who is who in his chats', '## Talk for me: chatting with one person']) assert.ok(rules.includes(h), `the session now reads: ${h}`)
   const list = spawnSync(process.execPath, [join(before.app, 'current', 'scripts', 'features.ts'), 'list'], { env: { ...before.env, CLAUDE_WA_CONFIG: join(before.app, 'config.env') }, encoding: 'utf8' })
   assert.doesNotMatch(list.stdout, /^ {2}off/m, 'every part on: ' + list.stdout)
 })

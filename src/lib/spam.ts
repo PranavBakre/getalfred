@@ -7,7 +7,8 @@
 // gone included:
 //  - the same words (or nearly: the same message with another name in it) to more than COLD_SAME_MAX cold chats;
 //  - more than COLD_DAY_MAX cold chats in all, whatever the words.
-// Groups, people who wrote to him before, and replies are never counted. Decided by the bridge, never by a model.
+// Groups, people who wrote to him before, and replies are never counted, except people saved by number (contact_add)
+// put in a group: each of them counts. Decided by the bridge, never by a model.
 
 import type { DraftItem } from './drafts.ts'
 
@@ -37,6 +38,10 @@ export function personSends(items: DraftItem[]): ColdSend[] {
   for (const i of items) {
     if ((i.kind === 'text' || i.kind === 'file' || i.kind === 'forward') && !i.isGroup) out.push({ chatRef: i.chatRef, words: wordsOfItem(i) })
     if (i.kind === 'action') for (const r of i.reach ?? []) out.push({ chatRef: r.chatRef, words: r.words })
+    // people saved by number (contact_add, 17 Dec 2026) put in a new group, or added to one: a group's first words
+    // reaching strangers by number is a cold message to each of them, the same words for all of them
+    if (i.kind === 'group') for (const m of i.members) if (m.newContact) out.push({ chatRef: m.chatRef, words: `group ${i.name}: ${i.messages.join('\n')}`.trim() })
+    if (i.kind === 'manage' && i.action === 'add') for (const p of i.people ?? []) if (p.newContact) out.push({ chatRef: p.chatRef, words: `added to the group ${i.name}` })
   }
   return out
 }

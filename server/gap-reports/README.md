@@ -13,3 +13,17 @@ no time, no IP address, no request headers. The Alfred team reads them once a we
 
 Run its tests with `node --test test.mjs`. It is deployed on its own Vercel project; it is not part of the Alfred
 package people install.
+
+## The weekly count: POST /api/alive
+
+Once a week, while it is connected to WhatsApp, Alfred sends exactly `{ code, version }`: a random code made fresh
+each week (never the install id above, so the two can't be matched up) and Alfred's version, so we can count how many
+Alfreds are running. Nothing else: no number, name, chats, OS or time zone. Say "stop counting me" in WhatsApp to turn it
+off ("count me again" turns it back on).
+
+Kept: one private file per code per week (UTC weeks), holding only the version, deleted by Blob itself after two weeks.
+No address, time or request headers. The same code again stores nothing new. A weekly cap (`ALIVE_WEEKLY_CAP`, default
+100, at most 1,000; past ~140 the free Blob plan's 2,000 operations a month, shared with the gap reports, run out, so
+raise it only on a paid plan) holds across server instances, because the week's files are counted in the store before a new one is kept; past it
+nothing more is stored that week and the week is marked capped. `ALIVE_OFF=1` turns the endpoint off (nothing read or
+stored). The owner's Mac counts the weeks and keeps totals only (`~/Handbooks/alfred-gap-reports/live-count.mjs`).

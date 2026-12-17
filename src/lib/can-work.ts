@@ -11,6 +11,7 @@ import { loginKind } from './connect.ts'
 import { type Feature, type KitSettings, isOn } from './features.ts'
 import { PRODUCT } from './product.ts'
 import { NOT_ADMIN, type VaultFit } from './vault.ts'
+import { SET_UP_LINE, phoneAlertReady, readPhoneAlertConfig } from './phonealert.ts'
 
 export type Blocked = Partial<Record<Feature, string>>
 type VaultLike = { installed(): boolean; fits(): VaultFit; admin(): boolean }
@@ -58,5 +59,7 @@ export function blockedParts(s: KitSettings, o: { stateDir: string; vault?: Vaul
   const b: Blocked = {}
   if (isOn(s, 'email')) { const e = emailBlock(o.stateDir, o); if (e) b.email = e }
   if (isOn(s, 'vault')) { const x = vaultBlock(o.vault); if (x) b.vault = x }
+  // the phone alert: on, but nothing goes until they asked for it in WhatsApp (src/lib/phonealert.ts)
+  if (isOn(s, 'phoneAlert') && !phoneAlertReady(readPhoneAlertConfig(o.stateDir))) b.phoneAlert = SET_UP_LINE
   return b
 }

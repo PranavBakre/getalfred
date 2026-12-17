@@ -24,6 +24,7 @@ import { type ResolvedChat, SELF_ALIASES } from './history.ts'
 import type { Draft, DraftItem, FileInfo, ManageAction, Store } from './store.ts'
 import { ActionError, type Prepared as ActionPrepared, buildAction } from './wa-actions.ts'
 import { KIND_WORD, MAX_FILES, kindOf, sizeWords } from './wa-files.ts'
+import { errText } from './new-contacts.ts'
 
 /** A send check nobody answered is let go after this long (measured from when it was last shown). */
 export const WAIT_MS = 6 * 3600_000
@@ -266,7 +267,7 @@ export function buildItems(asked: DraftRequestItem[], r: Resolver, pre: Prepared
         if (caption && caption.length > MAX_CAPTION_CHARS) throw new DraftError(`the caption is over ${MAX_CAPTION_CHARS} characters`)
         if (caption && ['audio', 'voice', 'sticker', 'video_note'].includes(kindOf(f))) throw new DraftError(`a ${KIND_WORD[kindOf(f)]} cannot carry a caption on WhatsApp: put the words in a message item before it`)
         const c = r.resolveChat(it.to)
-        items.push({ kind: 'file', to: it.to, chatRef: c.ref, jid: c.jid, name: c.name, isGroup: c.isGroup, file: f, ...(caption ? { caption } : {}) })
+        items.push({ kind: 'file', to: it.to, chatRef: c.ref, jid: c.jid, name: c.name, isGroup: c.isGroup, file: f, ...(caption ? { caption } : {}), ...(c.newContact ? { newContact: true as const } : {}) })
       } else if (it.forward) {
         const ref = String(it.forward)
         const mk = r.messageKey(ref)
@@ -278,7 +279,7 @@ export function buildItems(asked: DraftRequestItem[], r: Resolver, pre: Prepared
         if (!mk.media && !mk.text.trim()) throw new DraftError(`message ${ref} has no words to forward`)
         items.push({
           kind: 'forward', to: it.to, chatRef: c.ref, jid: c.jid, name: c.name, isGroup: c.isGroup,
-          fromRef: ref, fromName: mk.chat.name, key: mk.key, ...(media ? { file: media } : { text: mk.text }),
+          fromRef: ref, fromName: mk.chat.name, key: mk.key, ...(media ? { file: media } : { text: mk.text }), ...(c.newContact ? { newContact: true as const } : {}),
         })
       } else if (it.read === true) {
         const u = r.unreadKeys(it.to)
@@ -296,7 +297,7 @@ export function buildItems(asked: DraftRequestItem[], r: Resolver, pre: Prepared
         }
         const mentions = mentionsOf(it.mentions, msgs, c, r)
         if (it.mention_all != null && it.mention_all !== false && (it.mention_all !== true || !c.isGroup)) throw new DraftError('mention_all: true is for a message to a group')
-        items.push({ kind: 'text', to: it.to, chatRef: c.ref, jid: c.jid, name: c.name, isGroup: c.isGroup, messages: msgs, ...(quote ? { quote } : {}), ...(mentions.length ? { mentions } : {}), ...(it.mention_all === true ? { mentionAll: true as const } : {}) })
+        items.push({ kind: 'text', to: it.to, chatRef: c.ref, jid: c.jid, name: c.name, isGroup: c.isGroup, messages: msgs, ...(quote ? { quote } : {}), ...(mentions.length ? { mentions } : {}), ...(it.mention_all === true ? { mentionAll: true as const } : {}), ...(c.newContact ? { newContact: true as const } : {}) })
       } else {
         const emoji = String(it.react!.emoji ?? '').trim()
         if (!emoji || emoji.length > 8 || /[\p{L}\p{N}]/u.test(emoji)) throw new DraftError('react.emoji must be a single emoji')
@@ -375,7 +376,7 @@ function buildManage(it: DraftRequestItem, r: Resolver): ManageItem[] {
   const people = (list: string[], action: ManageAction, what: string) => {
     if (!list.length) return
     if (list.length > MAX_MANAGE_PEOPLE) throw new DraftError(`${what}: at most ${MAX_MANAGE_PEOPLE} people at a time`)
-    const got: { name: string; chatRef: string; jid: string }[] = []
+    const got: Person[] = []
     const bad: string[] = []
     for (const m of list) {
       try {
@@ -415,7 +416,10 @@ function buildManage(it: DraftRequestItem, r: Resolver): ManageItem[] {
  * A person by their exact chat name (or c-ref); for someone already in the group, also by the exact name this Mac
  * shows for them in it (people he has no chat with). Never a looser match.
  */
-function resolvePerson(m: string, groupRef: string, groupName: string, inGroup: boolean, r: Resolver): { name: string; chatRef: string; jid: string } {
+/** A person in a group check; `newContact` = saved by number with contact_add, no chat with him yet. */
+type Person = { name: string; chatRef: string; jid: string; newContact?: true }
+
+function resolvePerson(m: string, groupRef: string, groupName: string, inGroup: boolean, r: Resolver): Person {
   let err: Error
   if (SELF_ALIASES.has(m.trim().toLowerCase())) throw new DraftError(`"${m}" is his own chat: to leave the group, use leave: true`)
   try {
@@ -424,7 +428,7 @@ function resolvePerson(m: string, groupRef: string, groupName: string, inGroup: 
     let self: string | null = null
     try { self = r.selfChat?.().ref ?? null } catch { /* his own chat is not known yet: the bridge still knows him */ }
     if (c.ref === self) throw new DraftError(`"${m}" is his own chat: to leave the group, use leave: true`)
-    return { name: c.name, chatRef: c.ref, jid: c.jid }
+    return { name: c.name, chatRef: c.ref, jid: c.jid, ...(c.newContact ? { newContact: true as const } : {}) }
   } catch (e) {
     if (e instanceof DraftError) throw e
     err = e as Error
@@ -482,8 +486,8 @@ function buildGroup(it: DraftRequestItem, hasMsgs: boolean, r: Resolver, ids?: M
       const c = r.resolveChat(m)
       if (c.isGroup) { bad.push(`"${m}" is a group, not a person`); continue }
       if (c.ref === self) { bad.push(`"${m}" is his own chat: he is in the group anyway, as its admin`); continue }
-      if (members.some(x => x.chatRef === c.ref)) { bad.push(`"${m}" is listed twice`); continue }
-      members.push({ name: c.name, chatRef: c.ref, jid: c.jid })
+      if (members.some(x => x.chatRef === c.ref || x.jid === c.jid)) { bad.push(`"${m}" is listed twice`); continue }
+      members.push({ name: c.name, chatRef: c.ref, jid: c.jid, ...(c.newContact ? { newContact: true as const } : {}) })
     } catch (e) {
       bad.push((e as Error).message)
     }
@@ -533,7 +537,12 @@ function quote(m: string): string {
 }
 /** one quote block per message bubble */
 const bubbles = (msgs: string[]) => msgs.map(quote).join('\n\n')
-const who = (i: { name: string; isGroup: boolean }) => (i.isGroup ? `the group ${plain(i.name, 60)}` : plain(i.name, 60))
+const who = (i: { name: string; isGroup: boolean; newContact?: true }) => (i.isGroup ? `the group ${plain(i.name, 60)}` : `${plain(i.name, 60)}${i.newContact ? ' (new contact, saved by number)' : ''}`)
+/** People saved by number (contact_add) are named as new, so he knows the check reaches someone he has no chat with. */
+const newLine = (ps: { name: string; newContact?: true }[]): string | null => {
+  const n = [...new Set(ps.filter(p => p.newContact).map(p => plain(p.name, 60)))]
+  return n.length ? `_New contact${n.length === 1 ? '' : 's'}, saved by number: ${n.join(', ')}_` : null
+}
 const count = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`
 export const namesOf = (d: Draft) => [...new Set(d.items.map(i => plain(i.name, 40)))]
 function list(names: string[]): string {
@@ -628,6 +637,8 @@ export function renderPreview(d: Draft, now = Date.now(), alsoGoing: Draft[] = [
     const g = groups[0]!
     parts.push(`${SEND_MARK} *New group: ${plain(g.name, MAX_GROUP_NAME)}*`)
     parts.push(`With ${g.members.map(m => plain(m.name, 60)).join(', ')} (and you, as its admin)`)
+    const fresh = newLine(g.members)
+    if (fresh) parts.push(fresh)
     if (g.existing?.length) parts.push(`You already have ${g.existing.map(n => plain(n, MAX_GROUP_NAME)).join(', ')} with them. This makes another one.`)
     if (d.note) parts.push(`_${plain(d.note, 240)}_`)
     if (g.messages.length) parts.push(`\n${g.messages.length > 1 ? `First ${g.messages.length} messages in it` : 'First message in it'}:\n${bubbles(g.messages)}`)
@@ -648,6 +659,8 @@ export function renderPreview(d: Draft, now = Date.now(), alsoGoing: Draft[] = [
       parts.push(`${SEND_MARK} *Group changes*`)
       for (const m of manages) parts.push(`• ${manageLine(m, false)}`)
     }
+    const freshPeople = newLine(manages.flatMap(m => m.people ?? []))
+    if (freshPeople) parts.push(freshPeople)
     if (d.note) parts.push(`_${plain(d.note, 240)}_`)
     if (manages.some(m => m.action === 'leave')) parts.push(LEAVE_NOTE)
     ask = manages.length === 1 && manages[0]!.action === 'leave' ? 'Say *yes* to leave it.' : manages.length === 1 ? 'Say *yes* to do it.' : 'Say *yes* to do all of it.'
@@ -1677,7 +1690,7 @@ export async function executeDraft(store: Store, d: Draft, sender: Sender, gapMs
       } catch (e) {
         // only a clear no from WhatsApp is "not done"; no answer may still have done it
         const unknown = (e as Error)?.name === 'SendTimeout' || (e as any)?.maybeDone === true || (/timed? ?out/i.test(String((e as Error)?.message)) && !(e as any)?.isBoom)
-        const error = String((e as Error)?.message ?? e).slice(0, 200)
+        const error = errText(e)
         store.addReceipt(d.code, idx, 0, unknown ? 'unknown' : 'failed', null, error)
         failed++
         results.push({ ...base, kind: 'action', state: unknown ? 'unknown' : 'failed', text: head, ...(unknown ? {} : { error }) })
@@ -1701,7 +1714,7 @@ export async function executeDraft(store: Store, d: Draft, sender: Sender, gapMs
         } catch (e) {
           // A timed-out send may still have arrived: "unknown", never "failed", never retried.
           const unknown = (e as Error)?.name === 'SendTimeout'
-          store.addReceipt(d.code, idx, part, unknown ? 'unknown' : 'failed', null, String((e as Error).message ?? e).slice(0, 200))
+          store.addReceipt(d.code, idx, part, unknown ? 'unknown' : 'failed', null, errText(e))
           state = unknown ? 'unknown' : 'failed'
           // Stop this person's burst so later messages don't arrive without the earlier ones.
           for (let p = part + 1; p < item.messages.length; p++) store.addReceipt(d.code, idx, p, 'not_attempted', null, null)
@@ -1722,7 +1735,7 @@ export async function executeDraft(store: Store, d: Draft, sender: Sender, gapMs
         results.push({ ...base, kind: item.kind, state: id ? 'ok' : 'unknown', ...(item.kind === 'file' || item.file ? { file: (item.kind === 'file' ? item.file : item.file!).name } : {}) })
       } catch (e) {
         const unknown = (e as Error)?.name === 'SendTimeout'
-        const why = String((e as Error).message ?? e).slice(0, 200)
+        const why = errText(e)
         store.addReceipt(d.code, idx, 0, unknown ? 'unknown' : 'failed', null, why)
         failed++
         results.push({ ...base, kind: item.kind, state: unknown ? 'unknown' : 'failed', ...(e instanceof DraftError ? { why } : {}) })
@@ -1735,7 +1748,7 @@ export async function executeDraft(store: Store, d: Draft, sender: Sender, gapMs
         results.push({ ...base, kind: 'read', state: 'ok', ...(warning ? { warning: true } : {}) })
       } catch (e) {
         const unknown = (e as Error)?.name === 'SendTimeout'
-        store.addReceipt(d.code, idx, 0, unknown ? 'unknown' : 'failed', null, String((e as Error).message ?? e).slice(0, 200))
+        store.addReceipt(d.code, idx, 0, unknown ? 'unknown' : 'failed', null, errText(e))
         failed++
         results.push({ ...base, kind: 'read', state: unknown ? 'unknown' : 'failed' })
       }
@@ -1747,7 +1760,7 @@ export async function executeDraft(store: Store, d: Draft, sender: Sender, gapMs
         results.push({ ...base, kind: 'react', state: 'ok', emoji: item.emoji })
       } catch (e) {
         const unknown = (e as Error)?.name === 'SendTimeout'
-        store.addReceipt(d.code, idx, 0, unknown ? 'unknown' : 'failed', null, String((e as Error).message ?? e).slice(0, 200))
+        store.addReceipt(d.code, idx, 0, unknown ? 'unknown' : 'failed', null, errText(e))
         failed++
         results.push({ ...base, kind: 'react', state: unknown ? 'unknown' : 'failed', emoji: item.emoji })
       }
@@ -1771,7 +1784,7 @@ async function changeGroup(store: Store, code: string, idx: number, m: ManageIte
     return { ...base, state: 'ok', done: o.done, skipped: o.skipped, unsure: o.unsure, already: o.already ?? [] }
   } catch (e) {
     const unknown = (e as Error)?.name === 'SendTimeout' || (e as any)?.maybeDone === true
-    const error = String((e as Error)?.message ?? e).slice(0, 200)
+    const error = errText(e)
     store.addReceipt(code, idx, 0, unknown ? 'unknown' : 'failed', null, error)
     return { ...base, state: unknown ? 'unknown' : 'failed', ...(unknown ? {} : { error }) }
   }
@@ -1829,7 +1842,7 @@ async function makeGroup(store: Store, code: string, idx: number, g: GroupItem, 
   } catch (e) {
     // Only a clear no from WhatsApp means there is no group. Anything else (no answer, the link dropped) may have made it.
     const unknown = (e as Error)?.name === 'SendTimeout' || (e as any)?.maybeDone === true
-    const error = String((e as Error)?.message ?? e).slice(0, 200)
+    const error = errText(e)
     store.addReceipt(code, idx, 0, unknown ? 'unknown' : 'failed', null, error)
     skipMessages()
     return { ...base, state: unknown ? 'unknown' : 'failed', messages: g.messages.length ? 'failed' : 'none', went: 0, ...(unknown ? {} : { error }) }
@@ -1847,7 +1860,7 @@ async function makeGroup(store: Store, code: string, idx: number, g: GroupItem, 
       went++
     } catch (e) {
       const unknown = (e as Error)?.name === 'SendTimeout'
-      store.addReceipt(code, idx, part + 1, unknown ? 'unknown' : 'failed', null, String((e as Error).message ?? e).slice(0, 200))
+      store.addReceipt(code, idx, part + 1, unknown ? 'unknown' : 'failed', null, errText(e))
       messages = unknown ? 'unknown' : 'failed'
       for (let p = part + 1; p < g.messages.length; p++) store.addReceipt(code, idx, p + 1, 'not_attempted', null, null)
       break

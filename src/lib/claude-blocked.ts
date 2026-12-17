@@ -13,7 +13,7 @@
 //     can't be read; every hour for a lapsed login, in case it was renewed on the Mac);
 //   - the first real answer ends the spell.
 
-import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { closeSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PRODUCT } from './product.ts'
 
@@ -209,4 +209,29 @@ export function sessionChat(stateDir: string, startedAt: number | null): string 
     if (startedAt == null || typeof d?.at !== 'number' || !/^[0-9a-f-]{36}$/.test(d?.sessionId ?? '')) return null
     return d.at >= startedAt - 5000 ? d.sessionId : null
   } catch { return null }
+}
+/** The chat id the newest session start noted, for readers that don't know when the session started (the bridge). */
+export function lastSessionChat(stateDir: string): string | null {
+  try {
+    const d = JSON.parse(readFileSync(join(stateDir, SESSION_CHAT_FILE), 'utf8'))
+    return /^[0-9a-f-]{36}$/.test(d?.sessionId ?? '') ? d.sessionId : null
+  } catch { return null }
+}
+
+/** The end (last `bytes`) of one chat file, from a whole line on, or null (not there, unreadable). */
+export function transcriptTail(path: string, bytes = 512_000): string | null {
+  let fd: number | null = null
+  try {
+    const size = statSync(path).size
+    fd = openSync(path, 'r')
+    const n = Math.min(bytes, size)
+    const buf = Buffer.alloc(n)
+    readSync(fd, buf, 0, n, size - n)
+    const text = buf.toString('utf8')
+    return n < size ? text.slice(text.indexOf('\n') + 1) : text
+  } catch {
+    return null
+  } finally {
+    if (fd != null) closeSync(fd)
+  }
 }

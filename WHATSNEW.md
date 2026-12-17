@@ -1,6 +1,8 @@
 # What's new
 One section per release. After an update, the first lines of its section reach the person once on WhatsApp.
 
+## 0.11.0
+
 ## 0.10.0
 - You can now change how I work. Type "rules" to see what I ask you about before doing things, and turn any of it off, even by voice note.
 - Tired of saying yes before every message I send? Tell me "send without asking" and I'll send right away.

@@ -49,6 +49,10 @@ export const TOKEN_KEYCHAIN_FILE = process.env.CLAUDE_WA_TOKEN_KEYCHAIN_FILE || 
 /** The person's own Claude Code folder (settings.json, projects/): where "Message from your Claude" adds its two hooks. */
 export const CLAUDE_CONFIG_DIR = CONFIG.CLAUDE_CONFIG_DIR || ''
 
+/** Where Claude Code keeps the assistant session's chat files (<id>.jsonl): read by the watchdog and the bridge's lost-reply guard. */
+export const SESSION_TRANSCRIPTS = process.env.CLAUDE_WA_TRANSCRIPTS
+  ?? join(homedir(), '.claude', 'projects', HOME_DIR.replace(/[^A-Za-z0-9]/g, '-'))
+
 /** The bridge's loopback port. */
 export const PORT = Number(process.env.CLAUDE_WA_PORT || CONFIG.CLAUDE_WA_PORT || PRODUCT.port)
 

@@ -17,6 +17,10 @@
 //   - the bridge cannot tell whether the session is working, or something of the bridge's waits for his answer (an
 //     email check, a question of its own): nothing (no guessing, and never a line on top of a question).
 // Messages older than 6 hours are left alone (the bridge's other notices cover a Mac that was asleep).
+//
+// The fast path in front of it (17 Dec 2026, src/lib/lost-reply.ts): once the session's turn on a message has ENDED, the
+// bridge reads that turn and sends its words to him or nudges the session within about half a minute. A message the
+// guard already judged gets no second note from here; one it nudged gets no lines either (as after this note).
 
 export const NO_ANSWER_MS = 10 * 60_000
 export const AGAIN_MS = 30 * 60_000
@@ -34,6 +38,8 @@ export type NoAnswerInput = {
   /** working on it = true (a turn running, or a job started after the message); idle = false; can't tell = null */
   working: boolean | null
   prev: NoAnswerState | null
+  /** what the lost-reply guard did with this message: 'nudged' = it sent the session its note; 'judged' = it decided otherwise (sent the words, or no answer needed) */
+  guard?: 'nudged' | 'judged' | null
 }
 
 export type NoAnswerAction =
@@ -45,6 +51,7 @@ export function decideNoAnswer(inp: NoAnswerInput): { action: NoAnswerAction; st
   const { now, target } = inp
   if (!target || !target.id) return { action: { do: 'none' }, state: null }
   const s: NoAnswerState = inp.prev && inp.prev.id === target.id ? { ...inp.prev } : { id: target.id, nudged: null, lines: 0, lastLineAt: null }
+  if (inp.guard === 'nudged' && s.nudged == null) s.nudged = now // the guard's note counts as this one
   const age = now - target.at
   if (age < NO_ANSWER_MS || age > TOO_OLD_MS || inp.working == null) return { action: { do: 'none' }, state: s }
   if (inp.working) {
@@ -56,12 +63,13 @@ export function decideNoAnswer(inp: NoAnswerInput): { action: NoAnswerAction; st
     s.lastLineAt = now
     return { action: { do: 'line', ageMs: age }, state: s }
   }
-  if (s.nudged != null) return { action: { do: 'none' }, state: s }
+  if (s.nudged != null || inp.guard) return { action: { do: 'none' }, state: s }
   s.nudged = now
   return { action: { do: 'nudge', ageMs: age }, state: s }
 }
 
-const mins = (ms: number) => {
+/** "12 min", "4 hours" */
+export const mins = (ms: number) => {
   const m = Math.max(1, Math.round(ms / 60_000))
   return m >= 90 ? `${Math.round(m / 60)} hours` : `${m} min`
 }

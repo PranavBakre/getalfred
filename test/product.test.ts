@@ -188,7 +188,7 @@ test('"turn off old chats" says what else goes with it; "turn off the lights" is
   try {
     say(b, 'O1', 'turn off old chats')
     await until(() => b.sock.toSelf().length >= 1)
-    assert.equal(b.sock.toSelf()[0]!.content.text, '⚛️ Read your old chats is off. So are Morning brief, Message people for you, Group intro, Message from your Claude, Tidy your chats, People notes, Talk for me and EA mode, since they need it.')
+    assert.equal(b.sock.toSelf()[0]!.content.text, '⚛️ Read your old chats is off. So are Morning brief, Message people for you, Group intro, Message from your Claude, Tidy your chats, People notes, Talk for me, Bets and EA mode, since they need it.')
     say(b, 'O2', 'turn off the lights')
     await until(async () => (await toSession(b)).length > 0 as any, 2000)
     await tick(300)
@@ -445,14 +445,14 @@ test('"turn on old chats" before the laptop switch: it says first what it still 
   try {
     say(b, 'H1', 'turn on old chats')
     await until(() => b.sock.toSelf().length >= 1)
-    assert.equal(b.sock.toSelf()[0]!.content.text, `⚛️ Read your old chats is on. It needs one switch on your laptop first. At your Mac, ask Claude: turn on ${readProduct().title}'s old chats. Then Morning brief, Message people for you, Group intro, Message from your Claude, Tidy your chats, People notes, Talk for me and EA mode work too.`)
+    assert.equal(b.sock.toSelf()[0]!.content.text, `⚛️ Read your old chats is on. It needs one switch on your laptop first. At your Mac, ask Claude: turn on ${readProduct().title}'s old chats. Then Morning brief, Message people for you, Group intro, Message from your Claude, Tidy your chats, People notes, Talk for me, Bets and EA mode work too.`)
   } finally { await b.bridge.stop() }
   // one part comes along: "works"
   const one = await startBridge({ deps: { timings: FAST, agentTickMs: 0, features: off('history', 'reminders'), historyReady: () => false } })
   try {
     say(one, 'H2', 'turn on old chats')
     await until(() => one.sock.toSelf().length >= 1)
-    assert.match(one.sock.toSelf()[0]!.content.text, /Then Message people for you, Group intro, Message from your Claude, Tidy your chats, People notes and Talk for me work too\.$/)
+    assert.match(one.sock.toSelf()[0]!.content.text, /Then Message people for you, Group intro, Message from your Claude, Tidy your chats, People notes, Talk for me and Bets work too\.$/)
   } finally { await one.bridge.stop() }
 })
 
@@ -460,7 +460,7 @@ test('settings tells one truth: a part that waits for old chats is not ticked an
   const noHistory = off('history')
   const t = settingsText(noHistory)
   assert.match(t, /• ⬜ Morning brief at 9/)
-  assert.match(t, /Morning brief, Message people for you, Group intro, Message from your Claude, Tidy your chats, People notes, Talk for me and EA mode need old chats: say 'turn on old chats'\./)
+  assert.match(t, /Morning brief, Message people for you, Group intro, Message from your Claude, Tidy your chats, People notes, Talk for me, Bets and EA mode need old chats: say 'turn on old chats'\./)
   assert.match(t, /• ✅ Build your own feature/)
   assert.match(t, /Say 'turn off reminders' to change one\.$/, 'the morning brief is off, so the example is another part, never build your own feature')
   // old chats switched on, but the laptop switch is not done yet: nothing that needs it is ticked, and he is told

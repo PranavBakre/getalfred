@@ -7,5 +7,6 @@
   "formerly": "genie",
   "setup": "https://udayan.co/alfred/setup",
   "source": "https://github.com/udayanwalvekar/getalfred",
-  "gapReports": "https://alfred-gaps.vercel.app/api/gap"
+  "gapReports": "https://alfred-gaps.vercel.app/api/gap",
+  "liveCount": "https://alfred-gaps.vercel.app/api/alive"
 }

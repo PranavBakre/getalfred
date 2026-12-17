@@ -210,6 +210,9 @@ export class FakeSock implements SockLike {
     return Object.fromEntries(this.groups.map(g => [g.id, { id: g.id, subject: g.subject, creation: now, owner: SELF_JID }]))
   }
   end() {}
+  /** people saved by number (contact_add): every made-up number is "on WhatsApp" except these (phone jids) */
+  notOnWhatsApp = new Set<string>()
+  async onWhatsApp(...jids: string[]) { return jids.filter(j => !this.notOnWhatsApp.has(j)).map(j => ({ jid: j, exists: true })) }
   /** what reached people other than him */
   toOthers() { return this.sent.filter(s => s.jid !== SELF_JID && !s.content.react) }
   toSelf() { return this.sent.filter(s => s.jid === SELF_JID && s.content.text) }

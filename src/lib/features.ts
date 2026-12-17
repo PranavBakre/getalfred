@@ -59,20 +59,24 @@ export const FEATURES = {
   a2aGateway: 'agent-to-agent (A2A): Alfred speaks the agent-to-agent protocol on this Mac (127.0.0.1 only, a token needed). his agents can message Alfred (shown to him) and Alfred can message agents that speak A2A; one agent reaches another through Alfred only while agents talking to each other is on; each agent keeps to a talk budget (needs agents)',
   agentRelay: 'agents talking to each other: lets his agents reach each other (and his sessions) through Alfred\'s A2A address, each its own way; agents can over-communicate, so the talk budget always applies (needs agent-to-agent)',
   people: 'people notes: a private page about each person he really talks to and each group he takes part in, read once from his chat history and kept up to date every night (the first read, the first night, uses part of his Claude plan: the welcome says so; needs chat history)',
-  talkForMe: 'talk for me: for the minutes he sets, the assistant replies by itself to one person he names, in his voice; it starts only on his own words in his own chat, and every line is shown to him (needs chat history)',
+  talkForMe: 'talk for me: for the time he sets (up to 3 hours), the assistant chats by itself with one person he names, in his voice, on the topic he gives (reactions, pictures it finds, their photos and voice notes); it starts only on his own words in his own chat, and what was said is shown to him every 10 minutes (needs chat history)',
   fromClaude: 'message from your Claude: in any Claude chat on this Mac, Claude can put a WhatsApp message to someone up for his yes: typed in a Claude Code chat in Terminal (two small hooks in his Claude Code settings), or here on WhatsApp from the Claude app (needs send checks)',
   addons: 'build your own feature: "build me a feature that …" has a helper build an add-on (skills, rules, scheduled tasks, a connection his Claude Code already has), tested, switched on only after his yes',
   // EA mode and the learning loop (12 Dec 2026, ported from the first user's own assistant: his "1 3 4 5 6 7 yes")
   eaMode: 'EA mode: "EA mode for 3 hours" and an hourly sweep works his WhatsApp like an executive assistant while he is busy: what people asked of him is moved to one step short of done (research, options, pages filled in, replies put up as send checks), family and close friends are listed, not drafted; it never pays, and nothing goes out or is submitted without his yes; it ends by itself with a final digest (needs reminders and chat history)',
   memory: 'learns from his feedback: every correction or "I like this" is saved in the same turn, in his words with the date, and used in every chat after: lasting preferences in one file, one guide per kind of work (trips, messages, shopping, email, builds …), read before that kind of job and given to the helpers that do it',
   email: 'email: reads his Gmail through Claude\'s own Gmail connector (once he connected Gmail in Claude), and sends an email only on his one yes to exactly the email he was shown (to, cc, bcc, subject, words, files)',
+  // Bets (17 Dec 2026, ported from the owner's own assistant): "<Alfred>, bet ..." in his chat with someone he named
+  bets: 'bets: a running tally of bets with the people he names; "Alfred, bet ..." written in his one-to-one chat with one of them reaches the assistant read only (nothing is ever sent, reacted or marked read there), and the assistant logs, settles and shows the bets (needs chat history)',
   vault: 'saved passwords (Vault): when a site wants a sign-in, the assistant signs in with his saved logins and authenticator codes through Vault (his password vault on this Mac, installed only on his yes, with his Mac password once), in Vault\'s own browser, never seeing a password; never banking or payment sites; every use logged',
+  // ported from the owner's own assistant, 17 Dec 2026 (his "it should always have it"): src/lib/linkalert.ts, src/lib/phonealert.ts
+  phoneAlert: 'a phone alert if WhatsApp drops: when its WhatsApp link is down (so it can\'t say so on WhatsApp), a push to the free ntfy app on his phone, to a name only he knows, with nothing about him in it; nothing goes until he asks for it in WhatsApp ("tell me on my phone if WhatsApp drops") and subscribes',
 } as const
 export type Feature = keyof typeof FEATURES
 export const FEATURE_NAMES = Object.keys(FEATURES) as Feature[]
 
 /** What a feature cannot work without (directly; needsAll follows the chain). */
-export const NEEDS: Partial<Record<Feature, Feature[]>> = { sendChecks: ['history'], fromClaude: ['sendChecks'], groupIntro: ['sendChecks'], headsUp: ['reminders', 'history'], agentPings: ['agents'], a2aGateway: ['agents'], agentRelay: ['a2aGateway'], tidy: ['history'], people: ['history'], talkForMe: ['history'], eaMode: ['reminders', 'history'] }
+export const NEEDS: Partial<Record<Feature, Feature[]>> = { sendChecks: ['history'], fromClaude: ['sendChecks'], groupIntro: ['sendChecks'], headsUp: ['reminders', 'history'], agentPings: ['agents'], a2aGateway: ['agents'], agentRelay: ['a2aGateway'], tidy: ['history'], people: ['history'], talkForMe: ['history'], bets: ['history'], eaMode: ['reminders', 'history'] }
 
 /**
  * How each part is named in the chat ("settings" lists these; every line fits on one line of a phone, about 35
@@ -87,6 +91,7 @@ export const CHAT_LABELS: [Feature, string][] = [
   ['tidy', 'Tidy your chats'],
   ['people', 'People notes'],
   ['talkForMe', 'Talk for me'],
+  ['bets', 'Bets'],
   ['addons', 'Build your own feature'],
   ['reminders', 'Reminders'],
   ['voice', 'Voice notes'],
@@ -102,6 +107,7 @@ export const CHAT_LABELS: [Feature, string][] = [
   ['reactions', 'Emoji reactions'],
   ['talker', 'Quick replies while I work'],
   ['freshChat', 'Fresh chat after 2 quiet hours'],
+  ['phoneAlert', 'Phone alert if WhatsApp drops'],
 ]
 
 /** What he may call a part when he says "turn off X" (lower case, without "the"/"my"). */
@@ -126,6 +132,7 @@ export const ALIASES: Record<Feature, string[]> = {
   talker: ['quick replies', 'quick replies while i work', 'quick talker', 'talker'],
   freshChat: ['fresh chat', 'fresh chats', 'fresh chat after 2 quiet hours', 'notebook', 'topic notebook'],
   talkForMe: ['talk for me', 'talk for me feature', 'reply for me', 'talking for me'],
+  bets: ['bets', 'bet', 'bet tracking', 'bets tracking', 'bet tracker', 'bets tracker', 'tracking bets', 'my bets'],
   // "turn off EA mode" switches the part off (which also ends a running EA mode); "EA mode off" without "turn" goes to the session
   eaMode: ['ea mode', 'ea', 'executive assistant', 'executive assistant mode', 'ea sweeps', 'ea mode sweeps'],
   memory: ['learning from feedback', 'learning from your feedback', 'learns from your feedback', 'learn from my feedback', 'learning', 'learning loop', 'memory', 'preferences', 'my preferences',
@@ -133,6 +140,8 @@ export const ALIASES: Record<Feature, string[]> = {
   email: ['email', 'emails', 'gmail', 'mail', 'read and send email', 'reading and sending email', 'send email', 'sending email', 'email sending'],
   vault: ['vault', 'saved passwords', 'saved passwords (vault)', 'my saved passwords', 'passwords', 'password vault', 'sign in with vault', 'vault sign-ins', 'vault sign ins'],
   addons: ['build your own feature', 'build your own features', 'build my own feature', 'build your own', 'build any feature', 'build any feature you want', 'add-ons', 'addons', 'add ons', 'my own features', 'custom features'],
+  phoneAlert: ['phone alert', 'phone alerts', 'phone alert if whatsapp drops', 'phone alerts if whatsapp drops', 'alerts on my phone', 'phone notification', 'phone notifications',
+    'link alert', 'link alerts', 'whatsapp drop alert', 'whatsapp drop alerts', 'ntfy', 'ntfy alerts', 'phone push', 'phone pushes'],
 }
 
 /** "turn off the morning brief" -> { feature: 'headsUp', on: false }; anything else -> null (it goes to the session). */

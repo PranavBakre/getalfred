@@ -117,7 +117,7 @@ test('every rule the channel instructions used to carry reaches the session thro
     ['browser', '## Your browser, signed in as him'],
     ['browser', 'call `browser_sign_in`'],
     ['browser', '**Anything that submits, buys, books or posts for him waits for his explicit yes to exactly that.**'],
-    ['talkForMe', '## Talk for me: replying to one person for a few minutes'],
+    ['talkForMe', '## Talk for me: chatting with one person for him'],
     ['talkForMe', 'Never `reply` to them during the window.'],
     ['addons', '## Build your own feature: add-ons'],
     ['addons', '**You never switch an add-on on, and never edit one yourself.**'],

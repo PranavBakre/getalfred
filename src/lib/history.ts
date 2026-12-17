@@ -44,7 +44,8 @@ export type Msg = {
 }
 /** A message's file, copied out of WhatsApp's folder by the history helper (or downloaded with the key WhatsApp on this Mac keeps) into the bridge's own folder. */
 export type MediaResult = { ref: string; kind: string; path: string; title?: string; transcript?: string; transcriptError?: string }
-export type ResolvedChat = { ref: string; name: string; jid: string; isGroup: boolean }
+/** `newContact`: not a chat at all but someone saved by number (contact_add, src/lib/new-contacts.ts); `ref` is then "k<n>". */
+export type ResolvedChat = { ref: string; name: string; jid: string; isGroup: boolean; newContact?: true }
 
 /**
  * Words that mean his own "Message yourself" chat in any chat argument (read_chat chat "me"). The chat is
@@ -990,6 +991,59 @@ export class History {
     const db = this.open()
     return !!db.prepare('SELECT 1 FROM ZWAMESSAGE WHERE ZSTANZAID=? AND ZISFROMME=1').get(waMsgId)
   }
+
+  /**
+   * The backstop (src/lib/backstop.ts): his own messages in his "Message yourself" chat since a time, oldest first, as
+   * WhatsApp on this Mac has them, to compare with what the live link delivered. The chat is found only by his own
+   * WhatsApp ids (phone and LID forms; never the "You" fallback of selfChat), and only a chat that is proven his is
+   * read: `mine(id)` must know one of its own sent ids (a message the bridge put in his chat, or one the live link
+   * delivered from it). On a Mac whose WhatsApp for Mac is signed in to someone else, the chat filed under his number
+   * is that person's chat WITH him, and its "from me" rows are their words: never read. Null = no such chat (yet).
+   * Newest first, then turned around: on a busy day the bridge's own bubbles alone pass any limit, so they are left out
+   * here already (`skipPrefix`: the reply prefix). The WhatsApp id is returned for matching; it never goes to Claude.
+   */
+  selfChatSince(sinceUnix: number, o: { mine: (waId: string) => boolean; skipPrefix?: string; limit?: number }): SelfChatMsg[] | null {
+    const jids = this.selfJids().filter(j => /^[\w.-]+@(s\.whatsapp\.net|lid)$/.test(j))
+    if (!jids.length) return null
+    const db = this.open()
+    const chats = (db.prepare(`SELECT Z_PK pk FROM ZWACHATSESSION WHERE ZSESSIONTYPE=0 AND COALESCE(ZREMOVED,0)=0
+      AND ZCONTACTJID IN (${jids.map(() => '?').join(',')})`).all(...jids) as any[]).map(r => Number(r.pk))
+    const ids = db.prepare('SELECT ZSTANZAID id FROM ZWAMESSAGE WHERE ZCHATSESSION=? AND ZISFROMME=1 AND ZSTANZAID IS NOT NULL ORDER BY ZMESSAGEDATE DESC, Z_PK DESC LIMIT 500')
+    const proven = chats.filter(pk => (ids.all(pk) as any[]).some(r => o.mine(String(r.id))))
+    if (!proven.length) return null
+    // the prefix counted in characters as SQLite counts them (an emoji outside the basic plane is one there, two in JS)
+    const prefix = (o.skipPrefix ?? '').trim()
+    const rows = db.prepare(`
+      SELECT m.Z_PK pk, m.ZSTANZAID id, m.ZMESSAGEDATE date, m.ZTEXT text, m.ZMESSAGETYPE type,
+             mi.ZMEDIALOCALPATH mediaPath, ${this.hasKeyExpr} hasKey, mi.ZTITLE title
+      FROM ZWAMESSAGE m
+      LEFT JOIN ZWAMEDIAITEM mi ON mi.Z_PK = m.ZMEDIAITEM
+      WHERE m.ZCHATSESSION IN (${proven.map(() => '?').join(',')}) AND m.ZISFROMME = 1
+        AND m.ZSTANZAID IS NOT NULL AND m.ZMESSAGEDATE >= ?
+        ${prefix ? 'AND (m.ZTEXT IS NULL OR substr(m.ZTEXT, 1, ?) <> ?)' : ''}
+      ORDER BY m.ZMESSAGEDATE DESC, m.Z_PK DESC LIMIT ?`)
+      .all(...proven, sinceUnix - APPLE_EPOCH, ...(prefix ? [[...prefix].length, prefix] : []), o.limit ?? 200) as any[]
+    return rows.reverse().map(r => ({
+      ref: `m${r.pk}`, id: String(r.id), at: Math.round(Number(r.date) + APPLE_EPOCH), type: Number(r.type),
+      text: r.text == null ? '' : String(r.text), label: msgText(r), file: !!((r.mediaPath || r.hasKey) && MEDIA_KIND[Number(r.type)]),
+    }))
+  }
+}
+
+/** One of his own messages in his "Message yourself" chat, as WhatsApp on this Mac has it (the backstop). */
+export type SelfChatMsg = {
+  ref: string
+  /** WhatsApp's message id (the same id the live link reports) */
+  id: string
+  /** unix seconds */
+  at: number
+  /** WhatsApp's message type: 0 text, 1 image, 2 video, 3 voice note, 7 text with a link, 8 document, 11 gif, ... */
+  type: number
+  text: string
+  /** what read_chat would show: the words, or "[voice note]" and the like */
+  label: string
+  /** WhatsApp on this Mac has the file, or its key: get_media can fetch it */
+  file: boolean
 }
 
 function likeEscape(s: string): string {

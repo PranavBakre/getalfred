@@ -130,3 +130,80 @@ async function readCapped(request, max) {
   }
   return new TextDecoder().decode(Buffer.concat(chunks.map(c => Buffer.from(c))))
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The weekly count (POST /api/alive): how many Alfreds are running (17 Dec 2026; reviewed by GPT-6.3 Astra, the owner
+// picked "A. Quiet"). Alfred's side: src/lib/live-count.ts.
+//
+// A count is exactly { code, version }: code = a random v4 uuid the Mac makes fresh each week (never its gap-report
+// install id, so the two can't be matched up), version = Alfred's version. Kept as one private file per code per ISO
+// week (UTC), a/<week>/<code>.json, holding only the version. Made once: the same code again is fine and stores nothing
+// new. Blob deletes it by itself after ALIVE_TTL_DAYS. No address, time or headers are kept (the address is held in this
+// instance's memory for the day's limits only, as for gap reports).
+// The weekly cap holds across instances: before a new code is kept, the week's files are counted in the store itself (one
+// list; the in-memory limits are per instance). Past the cap nothing more is stored that week, the week is marked capped
+// (c/<week>.json) and every later post that week gets "capped" without touching the store. Why: the free plan's 2,000
+// advanced operations a month are shared with the gap reports, and going over turns the store off for 30 days. A new
+// code costs 3 (the count, the file, its expiry): the default cap of 100 a week is at most ~1,300 a month; past a cap
+// of ~140 the budget runs out, so a bigger cap needs a paid Blob plan first. Never above 1,000 (one list page).
+
+export const ALIVE_TTL_DAYS = 14
+export const ALIVE_DEFAULT_CAP = 100
+const ALIVE_VERSION_MAX = 32
+
+/** The ISO week of a moment, in UTC: "2026-W51" (Alfred's src/lib/live-count.ts isoWeek is the same; its test checks). */
+export function isoWeek(ms) {
+  const d = new Date(ms)
+  const t = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()))
+  const day = t.getUTCDay() || 7
+  t.setUTCDate(t.getUTCDate() + 4 - day)
+  const jan1 = Date.UTC(t.getUTCFullYear(), 0, 1)
+  return `${t.getUTCFullYear()}-W${String(Math.ceil(((t.getTime() - jan1) / 86_400_000 + 1) / 7)).padStart(2, '0')}`
+}
+
+/** { alive } when the body is exactly { code, version }, or { status, error }. */
+export function checkAlive(text) {
+  if (typeof text !== 'string' || text.length > MAX_BODY) return { status: 413, error: 'too big' }
+  let j
+  try { j = JSON.parse(text) } catch { return { status: 400, error: 'not JSON' } }
+  if (!j || typeof j !== 'object' || Array.isArray(j)) return { status: 400, error: 'not an object' }
+  if (Object.keys(j).sort().join(',') !== 'code,version') return { status: 400, error: 'expected exactly code and version' }
+  if (typeof j.code !== 'string' || !UUID.test(j.code)) return { status: 400, error: 'code must be a random v4 uuid' }
+  if (typeof j.version !== 'string' || j.version.length > ALIVE_VERSION_MAX || !VERSION.test(j.version)) return { status: 400, error: 'version must look like 0.10.1' }
+  return { alive: { code: j.code, version: j.version } }
+}
+
+/**
+ * The whole request. store: week(prefix, limit) -> { count, paths } (the week's files, at most limit), create(path, body)
+ * (throws { exists: true } when the file is there), markCapped(path). memo: this instance's memory of capped weeks.
+ * off: the owner's switch (ALIVE_OFF=1): nothing read or stored, every post answered "capped".
+ */
+export async function handleAlive(request, { limits, store, now = () => Date.now(), cap: wanted = ALIVE_DEFAULT_CAP, memo = { capped: new Set() }, off = false }) {
+  const cap = Math.max(1, Math.min(1000, Math.floor(wanted))) // one list page counts the week (1,000 at most)
+  if (request.method !== 'POST') return Response.json({ error: 'POST only' }, { status: 405 })
+  if (!/^application\/json\b/i.test(request.headers.get('content-type') ?? '')) return Response.json({ error: 'send JSON' }, { status: 415 })
+  if (Number(request.headers.get('content-length') ?? 0) > MAX_BODY) return Response.json({ error: 'too big' }, { status: 413 })
+  const r = checkAlive(await readCapped(request, MAX_BODY))
+  if (!r.alive) return Response.json({ error: r.error }, { status: r.status })
+  if (off) return Response.json({ ok: true, capped: true })
+  const address = (request.headers.get('x-forwarded-for') ?? '').split(',')[0].trim() || 'unknown'
+  if (!limits.take(r.alive.code, address)) return Response.json({ error: 'too many today' }, { status: 429 })
+  const week = isoWeek(now())
+  if (memo.capped.has(week)) return Response.json({ ok: true, capped: true })
+  const path = `a/${week}/${r.alive.code}.json`
+  let have
+  try { have = await store.week(`a/${week}/`, cap) } catch { return Response.json({ error: 'could not count right now' }, { status: 503 }) }
+  if (have.paths.includes(path)) return Response.json({ ok: true, duplicate: true })
+  if (have.count >= cap) {
+    memo.capped.add(week)
+    try { await store.markCapped(`c/${week}.json`) } catch { /* already marked, or marked by the next post */ }
+    return Response.json({ ok: true, capped: true })
+  }
+  try {
+    await store.create(path, JSON.stringify({ version: r.alive.version }))
+  } catch (e) {
+    if (e?.exists) return Response.json({ ok: true, duplicate: true })
+    return Response.json({ error: 'could not keep it right now' }, { status: 503 })
+  }
+  return Response.json({ ok: true, stored: true }, { status: 201 })
+}

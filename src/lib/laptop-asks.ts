@@ -9,7 +9,9 @@
 //   - They open a window from their own chat: "I'm on my phone" (3 hours), "send me laptop updates for 2 days", or a
 //     yes to the bridge's ask. While it is open, held lines go out at once (grouped) and new ones go as before.
 //   - "Stop sending laptop updates" / "I'm back at my Mac" closes it.
-//   - Every 3 hours at most, and only while something is held, the bridge asks once: send them here?
+//   - Every 3 hours at most, and only while something is held, the bridge asks once: send them here? Never between 22:00
+//     and 08:00 on the Mac's clock (the owner's assistant asked him at 2:12 and 5:12 am, 17 Dec 2026); a night's ask
+//     waits for the morning.
 //
 // Not laptop asks (they always go): an answer to something they asked from WhatsApp (an agent they told something,
 // a Codex reply), a message they put up for their own yes, a send result, and `message --me` (asked for in a chat).
@@ -26,6 +28,14 @@ export const DEFAULT_WINDOW_MS = 3 * 3600_000
 export const MAX_WINDOW_MS = 14 * 24 * 3600_000
 /** A line is held at least this long before the first ask (they may well be at the Mac and see it there). */
 export const FIRST_ASK_AFTER_MS = 15 * 60_000
+/**
+ * No bridge ask at night (17 Dec 2026, the same fix as the owner's assistant, claude-whatsapp 4221e40): from 22:00 to
+ * 08:00 on this Mac's clock the ask waits; it goes at the first check after 08:00 (and, as always, never within 10 minutes
+ * of their last message). Held lines stay held. A window they open themselves ("I'm on my phone") works at any hour.
+ */
+export const QUIET_FROM_HOUR = 22
+export const QUIET_TO_HOUR = 8
+export const quietHours = (ms: number): boolean => { const h = new Date(ms).getHours(); return h >= QUIET_FROM_HOUR || h < QUIET_TO_HOUR }
 /** At most this many lines are kept; past it they only count. */
 export const MAX_HELD = 40
 
@@ -100,13 +110,14 @@ export class LaptopAsks {
 
   /**
    * The ask's words if it is due now: window closed, something held long enough, none asked in the last 3 hours, and
-   * more held than at the last ask (after a "no", only new ones bring it back).
+   * more held than at the last ask (after a "no", only new ones bring it back), and not at night (quietHours).
    */
   dueAsk(): string | null {
     if (this.isOpen() || !this.s.held.length || this.count() <= this.s.askedCount) return null
     const now = this.now()
     if (now - this.s.held[0]!.at < FIRST_ASK_AFTER_MS) return null
     if (this.s.lastAsked != null && now - this.s.lastAsked < ASK_EVERY_MS) return null
+    if (quietHours(now)) return null
     return askText(this.count())
   }
 

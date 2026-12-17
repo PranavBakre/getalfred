@@ -49,7 +49,8 @@ export const SKILL_LINES: Record<Feature, string> = {
   history: 'search and read their WhatsApp chats ("what did Sam say about Friday?"); needs WhatsApp for Mac and one Mac switch',
   tidy: 'archive, mute or pin a chat, quote-reply and forward, just by asking in WhatsApp',
   people: 'a private page about each person they talk to, read from their chats and kept up to date every night',
-  talkForMe: '"talk for me with Sam for 10 min": it answers Sam by itself, in their voice, and shows them every line',
+  talkForMe: '"talk for me with Sam for 1 hour about the trip": it chats with Sam by itself, in their voice (reactions and pictures too), and shows them what was said every 10 minutes',
+  bets: '"track bets with Sam": then "Alfred, bet ..." in their chat with Sam is logged (nothing is ever sent there), settled when they say who won, with a running tally',
   addons: '"build me a feature that …": Claude builds it as an add-on, tests it, and switches it on only after their yes ("my features" lists them)',
   eaMode: '"EA mode for 3 hours": while they are busy, an hourly sweep of their WhatsApp moves what people asked of them to one step short of done and puts replies up for their yes; it never pays, and it ends by itself with a short digest',
   email: '"email Sam that I\'ll be late": it reads their Gmail through Claude\'s own Gmail connector and sends an email only after their yes to exactly the email shown (who it goes to, the subject, any files, the words)',
@@ -65,6 +66,7 @@ export const SKILL_LINES: Record<Feature, string> = {
   reactions: 'an emoji on every message, so they know it was heard',
   talker: 'a quick answer in a second, while the real work runs',
   freshChat: 'it starts clean after a quiet spell, and keeps a notebook of topics',
+  phoneAlert: 'in WhatsApp, "tell me on my phone if WhatsApp drops": when its WhatsApp link is down, a push to the free ntfy app on their phone (a name only they know, nothing about them in it); off until they ask',
 }
 
 /** home/claude-skill.md with this Mac's values and what is on. */

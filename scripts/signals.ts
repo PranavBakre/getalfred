@@ -5,12 +5,11 @@
 
 import { execFileSync } from 'node:child_process'
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { lastActivity, parsePs, type ProcRow } from '../src/lib/idle.ts'
 import { type Health, parseSessionConf, type QueueState, queueState } from '../src/lib/watchdog.ts'
-import { HOME_DIR, KIT_DIR, PORT, STATE_DIR, TMUX_BIN, TMUX_NAME } from '../src/lib/paths.ts'
+import { HOME_DIR, KIT_DIR, PORT, SESSION_TRANSCRIPTS, STATE_DIR, TMUX_BIN, TMUX_NAME } from '../src/lib/paths.ts'
 import { isOn, readSettings, sessionTag } from '../src/lib/features.ts'
 import { addonsDirFor, addonsStamp } from '../src/lib/addons.ts'
 import { connectStamp } from '../src/lib/connect.ts'
@@ -20,8 +19,7 @@ export { PORT, STATE_DIR }
 export const ROOT = KIT_DIR
 export const NAME = TMUX_NAME
 export const TMUX = TMUX_BIN
-export const TRANSCRIPTS = process.env.CLAUDE_WA_TRANSCRIPTS
-  ?? join(homedir(), '.claude', 'projects', HOME_DIR.replace(/[^A-Za-z0-9]/g, '-'))
+export const TRANSCRIPTS = SESSION_TRANSCRIPTS
 export const SESSION_CONF = process.env.CLAUDE_WA_SESSION_CONF ?? join(HOME_DIR, 'session.conf')
 export const ROLLOVERS = join(STATE_DIR, 'rollovers')
 
@@ -43,23 +41,7 @@ export function newestJsonl(dir: string, depth = 3): number | null {
   return newest || null
 }
 
-/** The end (last `bytes`) of one chat file, from a whole line on, or null (not there, unreadable). */
-export function transcriptTail(path: string, bytes = 512_000): string | null {
-  let fd: number | null = null
-  try {
-    const size = statSync(path).size
-    fd = openSync(path, 'r')
-    const n = Math.min(bytes, size)
-    const buf = Buffer.alloc(n)
-    readSync(fd, buf, 0, n, size - n)
-    const text = buf.toString('utf8')
-    return n < size ? text.slice(text.indexOf('\n') + 1) : text
-  } catch {
-    return null
-  } finally {
-    if (fd != null) closeSync(fd)
-  }
-}
+export { transcriptTail } from '../src/lib/claude-blocked.ts'
 
 /**
  * Did any session transcript of this folder receive one of these WhatsApp message ids?

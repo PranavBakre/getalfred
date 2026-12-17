@@ -77,10 +77,16 @@ export type KitConfig = {
    * adds its two hooks to settings.json there. Empty = never touch it (a kit run from its own folder, tests).
    */
   CLAUDE_CONFIG_DIR: string
+  /**
+   * "1" = the weekly count of live Alfreds is off on this Mac (src/lib/live-count.ts), as well as "stop counting me".
+   * Setup writes it when it runs with CLAUDE_WA_NO_COUNT=1 or DO_NOT_TRACK=1; kept across updates; the services get it
+   * as CLAUDE_WA_NO_COUNT=1.
+   */
+  NO_COUNT: string
 }
 
 const KEYS: (keyof KitConfig)[] = ['KIT_DIR', 'CLAUDE_WA_STATE', 'CLAUDE_WA_PORT', 'CLAUDE_WA_TMUX_NAME', 'LABEL_PREFIX', 'NODE_BIN', 'CLAUDE_BIN', 'TMUX_BIN', 'WHISPER_BIN', 'FFMPEG_BIN', 'WHISPER_MODEL',
-  'HOME_DIR', 'HELPER_BIN', 'LAUNCHD_DIR', 'APP_DIR', 'STANDIN', 'BROWSER', 'BROWSER_PORT', 'TOKEN_KEYCHAIN', 'TOKEN_KEYCHAIN_FILE', 'CLAUDE_CONFIG_DIR']
+  'HOME_DIR', 'HELPER_BIN', 'LAUNCHD_DIR', 'APP_DIR', 'STANDIN', 'BROWSER', 'BROWSER_PORT', 'TOKEN_KEYCHAIN', 'TOKEN_KEYCHAIN_FILE', 'CLAUDE_CONFIG_DIR', 'NO_COUNT']
 
 /** `command -v name` in a login-like PATH (Homebrew on Apple silicon and Intel, the native claude installer). */
 export function which(name: string, home = homedir()): string {
@@ -121,6 +127,7 @@ export function detect(o: { kit?: string; home?: string; state?: string; port?: 
     TOKEN_KEYCHAIN: process.env.CLAUDE_WA_TOKEN_KEYCHAIN ?? '',
     TOKEN_KEYCHAIN_FILE: process.env.CLAUDE_WA_TOKEN_KEYCHAIN_FILE ?? '',
     CLAUDE_CONFIG_DIR: o.claudeConfig ?? '',
+    NO_COUNT: process.env.CLAUDE_WA_NO_COUNT === '1' || process.env.DO_NOT_TRACK === '1' ? '1' : '',
   }
 }
 
@@ -222,6 +229,7 @@ export function serviceEnv(c: KitConfig): Record<string, string> {
   // the installed product: every service reads the one shared settings file, whichever version runs
   if (c.APP_DIR) { env.CLAUDE_WA_CONFIG = join(c.APP_DIR, CONFIG_FILE); env.CLAUDE_WA_APP_DIR = c.APP_DIR }
   if (c.STANDIN === '1') env.CLAUDE_WA_STANDIN = '1'
+  if (c.NO_COUNT === '1') env.CLAUDE_WA_NO_COUNT = '1' // the weekly count off on this Mac (src/lib/live-count.ts)
   // where Playwright keeps Chrome for Testing, when the person moved it (Alfred's browser runs the one there)
   if (process.env.PLAYWRIGHT_BROWSERS_PATH) env.PLAYWRIGHT_BROWSERS_PATH = process.env.PLAYWRIGHT_BROWSERS_PATH
   env.CLAUDE_WA_HOME = c.HOME_DIR
@@ -291,6 +299,8 @@ export const SIDE_RULES: [Feature, string][] = [
   ['addons', 'addons.md'], ['freshChat', 'notebook.md'], ['vault', 'vault-rules.md'],
   // files, forwards and every other WhatsApp action, and lookups (16 Dec 2026, from the owner's own assistant)
   ['sendChecks', 'whatsapp-actions.md'],
+  // the bets he makes with people he names (17 Dec 2026, from the owner's own assistant)
+  ['bets', 'bets.md'],
 ]
 /** The product's words in the rules that differ per Mac: the add-ons folder and the add-on check command. */
 export const fillRules = (text: string, addonsDir: string, addonCheck: string): string => text.replaceAll('{{ADDONS_DIR}}', addonsDir).replaceAll('{{ADDON_CHECK}}', addonCheck)
@@ -604,6 +614,7 @@ if (isMain(import.meta.url)) {
         // the person's Claude Code folder: what setup saw (CLAUDE_CONFIG_DIR, else ~/.claude); kept across updates
         claudeConfig: arg(rest, '--claude-config') ?? was.CLAUDE_CONFIG_DIR ?? ((arg(rest, '--app-dir') ?? was.APP_DIR) ? (process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')) : ''),
       })
+      if (was.NO_COUNT === '1') c.NO_COUNT = '1' // the weekly count's off switch, kept across updates
       if (!['headless', 'window', 'off'].includes(c.BROWSER)) throw new Error('--browser must be headless, window or off')
       // Alfred's own browser's port: what was picked before, else a free one now (kept from then on)
       c.BROWSER_PORT = arg(rest, '--browser-port') ?? was.BROWSER_PORT ?? ''

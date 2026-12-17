@@ -11,6 +11,7 @@
 //   Claude never picked his message up (2 min, idle)     -> restart the session
 //   the session's channel not running (1 min, idle)      -> restart the session
 //   session on the wrong model/effort (idle, no backlog) -> restart the session
+//   Claude moved the session to another model (idle, its chat file still and WhatsApp up for 90 s) -> restart the session (fallback.ts)
 // Restarts are rate-limited. After a restart that may have kept him waiting, once
 // things are healthy the bridge tells him "Was stuck, back now" and hands Claude
 // any message of his that got no reply. Nothing is replayed twice: the channel's
@@ -36,6 +37,11 @@ export const MAX_RESTARTS_PER_HOUR = { bridge: 4, session: 4 }
 export const MIN_RESTART_GAP_MS = 3 * 60_000
 /** stop waiting to tell him after this long without getting healthy (the failure log keeps it) */
 export const OWED_NOTICE_MAX_MS = 30 * 60_000
+/**
+ * A session Claude moved to another model is restarted only once its chat file has been still this long: the bridge's
+ * lost-reply guard sends an answer the old session left in its terminal within about half a minute of its turn's end.
+ */
+export const FALLBACK_QUIET_MS = 90_000
 
 // ---------------------------------------------------------------------------
 // Readers of the bridge's own tables (bridge.sqlite3). Work on a read-only handle and on
@@ -179,6 +185,13 @@ export type WatchInput = {
    * (src/lib/claude-blocked.ts decides when): the reason, or null.
    */
   retryBlocked?: string | null
+  /**
+   * Claude moved this session to another model mid-conversation (a fallback record in its chat file, any model:
+   * src/lib/fallback.ts): degraded until a fresh session.
+   */
+  fallback?: { from: string | null; to: string | null; why: string } | null
+  /** when any of the session's chat files was last written (ms), or null */
+  transcriptWriteAt?: number | null
 }
 
 export type WatchAction =
@@ -293,6 +306,18 @@ export function decideWatch(inp: WatchInput, prev: WatchState): { action: WatchA
       }
     } else {
       s.channelBadSince = null
+    }
+    // Claude moved it to another model mid-conversation (17 Dec 2026: on the fallback the answers stayed in the terminal).
+    // A fresh session, quietly, between turns, once its chat file has been still a while (the bridge may first send an
+    // answer the old session left in its terminal); his waiting messages are handed over as after any restart.
+    if (inp.fallback) {
+      const fb = inp.fallback
+      const why = `Claude moved this session to ${fb.to ?? 'another model'}${fb.from ? ` from ${fb.from}` : ''} (${fb.why}): starting a fresh session`
+      const still = inp.transcriptWriteAt == null || now - inp.transcriptWriteAt >= FALLBACK_QUIET_MS
+      // and WhatsApp up for as long (the guard can't send while it is down; a degraded session can't either)
+      const linkUp = connected && (h.statusSinceMs == null || now - h.statusSinceMs >= FALLBACK_QUIET_MS)
+      if (!ss.busy && still && linkUp && q?.oldestUndeliveredAt == null) return restart('session', why, false)
+      if (!s.owed) return none(`Claude moved this session to ${fb.to ?? 'another model'}; will restart once idle`)
     }
     if (inp.intended && ss.claudeArgs) {
       const m = sessionModel(ss.claudeArgs)

@@ -21,6 +21,11 @@ import { IDLE_ROLLOVER_MS, decideRollover, paneBusy, processBusy, type Signals }
 import { UNPICKED_MS, type WatchState, decideWatch, emptyState } from '../src/lib/watchdog.ts'
 import { noteLimited, sessionAccount, stoppedAtLimit } from '../src/lib/ccd.ts'
 import { RETRY_NOW_FILE, RETRY_REASON, type Spell, readBlocked, retried, sessionChat, stepBlocked } from '../src/lib/claude-blocked.ts'
+import { type LinkAlertState, phoneAlertStep } from '../src/lib/linkalert.ts'
+import { type FallbackScan, scanFallback } from '../src/lib/fallback.ts'
+import { readPhoneAlertConfig, sendPhoneAlert } from '../src/lib/phonealert.ts'
+import { isOn, readSettings } from '../src/lib/features.ts'
+import { STANDIN } from '../src/lib/paths.ts'
 import {
   STATE_DIR, TRANSCRIPTS, bridgeDb, freshChatOn, bridgeHealth, bridgePost, capturePane, claudeCommand, descendants, newestJsonl,
   transcriptTail, networkReachable, processList, readCursor, readHeartbeat, readIntended, readRollovers, tmuxSession, transcriptsMention,
@@ -37,6 +42,10 @@ type Saved = WatchState & {
   lastScanAt?: number
   /** Claude refusing to answer (plan limit, lapsed login): the spell she was told about (src/lib/claude-blocked.ts) */
   blocked?: Spell | null
+  /** the phone alert if WhatsApp drops: what has been said about the current outage (src/lib/linkalert.ts) */
+  linkAlert?: LinkAlertState
+  /** how far into the live session's chat file the fallback check has read, and what it saw (src/lib/fallback.ts) */
+  fallbackScan?: FallbackScan | null
 }
 
 function load(): Saved {
@@ -98,6 +107,10 @@ async function tick(): Promise<number> {
   const retryNowFile = join(STATE_DIR, RETRY_NOW_FILE)
   const retryNow = existsSync(retryNowFile)
   if (retryNow) { try { unlinkSync(retryNowFile) } catch { /* gone */ } }
+  // Claude moving the session to another model (a safeguard fallback, any model): its own chat file, read on from where
+  // the last tick stopped, so the record is never missed however much is written after it; kept until a fresh session.
+  const fallbackScan = tmux && chatId ? scanFallback(join(TRANSCRIPTS, `${chatId}.jsonl`), chatId, prev.fallbackScan, tmux.startedAt - 5000) : (prev.fallbackScan ?? null)
+  const fallback = tmux && chatId ? fallbackScan?.found ?? null : null
   const block = stepBlocked({ now, seen: tmux && chatTail ? readBlocked(chatTail, tmux.startedAt) : null, prev: prev.blocked ?? null, waiting: waiting.length > 0, busy: !!busy, viaCcd: !!onAccount, retryNow })
 
   const sig: Signals = {
@@ -138,14 +151,17 @@ async function tick(): Promise<number> {
     rollover: tmux && freshChatOn() ? decideRollover(sig, now, IDLE_MS) : null,
     limit,
     retryBlocked: block.retry,
+    fallback,
+    transcriptWriteAt: sig.newestTranscriptWriteAt,
   }, prev)
+  if (fallback && action.do === 'restart_session' && action.reason.startsWith('Claude moved')) record('model_fallback', { from: fallback.from, to: fallback.to })
   if (limit && action.do === 'restart_session' && action.reason.startsWith('usage limit')) {
     noteLimited(STATE_DIR, limit.account) // the next start passes it over for an hour
     record('usage_limit', { account: limit.account })
   }
   // a retry counts only once the session really restarts for it (a skipped restart is tried again next tick)
   const spell = block.spell && block.retry && action.do === 'restart_session' && action.reason === block.retry ? retried(block.spell, now) : block.spell
-  const out: Saved = { ...state, lastNote: prev.lastNote, seenIds: [...seenIds].slice(-50), lastScanAt, blocked: spell }
+  const out: Saved = { ...state, lastNote: prev.lastNote, seenIds: [...seenIds].slice(-50), lastScanAt, blocked: spell, fallbackScan }
   // her one line about it (the bridge says it, no model); if the bridge can't be reached, it is tried again next tick
   if (block.tell || block.clear) {
     try {
@@ -194,6 +210,14 @@ async function tick(): Promise<number> {
     record(action.do, { reason: action.reason, ...facts })
     out.lastNote = ''
   }
+  // The phone alert if WhatsApp drops (rules: src/lib/linkalert.ts; the road: src/lib/phonealert.ts): nothing goes until
+  // she asked for it in WhatsApp and the part is on. A stand-in install or a test run never reaches the internet with it.
+  out.linkAlert = await phoneAlertStep(prev.linkAlert, {
+    now, health, online: () => networkReachable(),
+    cfg: isOn(readSettings(STATE_DIR), 'phoneAlert') ? readPhoneAlertConfig(STATE_DIR) : null,
+    send: (cfg, push) => sendPhoneAlert(cfg, push, STANDIN || process.env.CLAUDE_WA_NO_CONFIG ? null : fetch),
+    record,
+  })
   save(out)
   if (line) console.log(line)
   return 0

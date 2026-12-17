@@ -103,17 +103,24 @@ test('the same list and line shapes as the endpoint (server/gap-reports, when th
   assert.match(abuseLine({ kind: 'day', count: 11 }), ABUSE_RE)
 })
 
-test('always on: no part to switch, no off words; settings, rules and the welcome say the one thing that always goes', () => {
+test('always on: no part to switch, no off words; settings, rules and the welcome say what always goes', () => {
   assert.ok(!FEATURE_NAMES.some(f => /gap/i.test(f)), 'not a part')
   assert.equal(parseSwitch('turn off tell the Alfred team'), null)
-  const say = /One thing always goes: when I can't do something, or refuse a bulk message campaign, one short line to the Alfred team about the kind of thing, never your words, names or chats\. You see it each time\./
+  // not "One thing always goes" since the weekly count (17 Dec 2026): nothing may claim it is the only thing sent
+  const say = /^Always goes: when I can't do something, or refuse a bulk message campaign, one short line to the Alfred team about the kind of thing, never your words, names or chats\. You see it each time\.$/m
   assert.match(ALWAYS_LINE, say)
   assert.match(settingsText(DEFAULTS), say)
   assert.match(rulesText(DEFAULTS.rules), say)
   assert.match(welcomeMessages('Sam', DEFAULTS, { historyReady: true, first: true }).join('\n'), say)
   const root = join(import.meta.dirname, '..')
-  assert.match(readFileSync(join(root, 'README.md'), 'utf8'), /One thing always goes/)
-  assert.match(readFileSync(join(root, 'SETUP.md'), 'utf8'), /Nothing goes to anyone without your yes\.\n- One exception: a short line to the Alfred team when it can't do something\. Or when it refuses a bulk message campaign/)
+  const readme = readFileSync(join(root, 'README.md'), 'utf8'), setup = readFileSync(join(root, 'SETUP.md'), 'utf8')
+  assert.match(readme, /Always goes: when Alfred can't do something/)
+  assert.match(setup, /Nothing goes to anyone without your yes\.\n- Exceptions: a short line to the Alfred team when it can't do something\. Or when it refuses a bulk message campaign/)
+  // the weekly count is said on the Alfred page and the setup page (the owner's "A. Quiet"), with its off words
+  assert.match(readme, /once a week Alfred sends us a random code that changes every week, plus its version, so we can count how many Alfreds are running; say "stop counting me" to turn that off\./)
+  assert.match(setup, /Never your words, names or chats, and they see each line\.\n- And a weekly count: a random code, new each week, and Alfred's version\. "stop counting me" turns it off\./)
+  for (const [name, text] of [['README', readme], ['SETUP', setup], ['the skill', readFileSync(join(root, 'home', 'claude-skill.md'), 'utf8')]] as const)
+    assert.doesNotMatch(text, /only thing (Alfred|it) sends|One thing always goes|one exception|the one short line/i, `${name} claims nothing else goes`)
 })
 
 test('state: 5 gap and 3 abuse lines a day each, the same line once a week; the install id is random and kept', () => {

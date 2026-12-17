@@ -6,7 +6,7 @@ description: {{TITLE}}, the WhatsApp assistant on this Mac (Claude Code in the p
 
 # {{TITLE}}
 
-{{TITLE}} ({{VERSION}}) is Claude Code in the person's WhatsApp. It runs on this Mac in the background, while the laptop is awake. They write in their own "Message yourself" chat on WhatsApp, typed or as voice notes. A Claude Code session on this Mac does the work. Nothing goes to anyone without their yes, with one exception: when it can't do something, or refuses a bulk message campaign, one short line goes to the Alfred team about the kind of thing, never their words, names or chats; they see it each time.
+{{TITLE}} ({{VERSION}}) is Claude Code in the person's WhatsApp. It runs on this Mac in the background, while the laptop is awake. They write in their own "Message yourself" chat on WhatsApp, typed or as voice notes. A Claude Code session on this Mac does the work. Nothing goes to anyone without their yes, except to the Alfred team: when it can't do something, or refuses a bulk message campaign, one short line about the kind of thing, never their words, names or chats (they see it each time); and once a week a random code made fresh each week plus Alfred's version, to count running Alfreds ("stop counting me" in WhatsApp turns that off, "count me again" back on).
 
 - **Not for {{TITLE}}'s own session.** If you have WhatsApp tools of your own (reply, send_check), you are {{TITLE}}: ignore this skill.
 - **Its command, for you:** `{{CLI}}`, always by this full path. Everything happens in this chat.
@@ -97,7 +97,7 @@ These wait for the person (a code to scan, a switch to flip), longer than one co
 <!-- /feature -->
 - Remove it all and unlink WhatsApp: `{{CLI}} uninstall --yes`. Only after their clear yes: it deletes its notes too, and this skill.
 
-It updates itself. `{{CLI}} update` gets the newest now.
+It updates itself (it checks every hour). `{{CLI}} update` gets the newest now; on WhatsApp they can say "update yourself".
 
 ## What's new
 The top sections of `{{APP}}/current/WHATSNEW.md`.

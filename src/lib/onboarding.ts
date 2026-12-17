@@ -60,7 +60,7 @@ export const PEOPLE_WELCOME = (tonight: boolean) =>
  * "settings": every part with ✅ (working) or ⬜, then, in one line, what switched-on parts still wait for, then how
  * to change one (the example is a part that is on, so the words always fit what he sees).
  */
-export function settingsText(s: KitSettings, briefAt?: string, o: { historyReady?: boolean; product?: string; whatsappApp?: boolean; awake?: boolean; blocked?: Partial<Record<Feature, string>> } = {}): string {
+export function settingsText(s: KitSettings, briefAt?: string, o: { historyReady?: boolean; product?: string; whatsappApp?: boolean; awake?: boolean; blocked?: Partial<Record<Feature, string>>; counted?: string | null } = {}): string {
   const historyWaits = s.features.history && o.historyReady === false
   // blocked: on, but known not to work on this Mac (src/lib/can-work.ts): ⬜, and its one line below (fresh-Mac run B)
   const working = (f: Feature) => isOn(s, f) && !o.blocked?.[f] && !(historyWaits && (f === 'history' || needsAll(f).includes('history')))
@@ -78,6 +78,8 @@ export function settingsText(s: KitSettings, briefAt?: string, o: { historyReady
   if (working('a2aGateway')) notes.push(A2A_WORDS(working('agentRelay')))
   // keep-awake while plugged in (FB-3): where she can see it and switch it
   if (o.awake != null) notes.push(o.awake ? AWAKE_NOTE_ON : AWAKE_NOTE_OFF)
+  // the weekly count (src/lib/live-count.ts): on, or off on his "stop counting me"; nothing where nothing is ever counted
+  if (o.counted) notes.push(o.counted)
   const example = CHAT_LABELS.find(([f]) => working(f) && f !== 'addons')
   const how = !example ? `Say 'turn on reminders' to change one.` : example[0] === 'headsUp' ? `Say 'turn off morning brief' to change one.` : `Say 'turn off ${example[1].toLowerCase()}' to change one.`
   return [`Here's what's on:`, '', ...rows, '', ...notes, ...(notes.length ? [''] : []), ALWAYS_LINE, '', how].join('\n')

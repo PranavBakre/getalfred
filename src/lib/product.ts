@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
  * name: the command and folder. repo: the private code repository (older versions update from its GitHub releases).
  * npm: the PUBLIC npm package people install with `npx <npm>` and that updates come from (the one place it is named).
  */
-export type Product = { name: string; title: string; repo?: string; npm: string; port: number; tagline: string; formerly?: string; setup?: string; source?: string; gapReports?: string }
+export type Product = { name: string; title: string; repo?: string; npm: string; port: number; tagline: string; formerly?: string; setup?: string; source?: string; gapReports?: string; liveCount?: string }
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url)).replace(/\/$/, '')
 
@@ -24,7 +24,9 @@ export function readProduct(root = ROOT): Product {
   if (j.source != null && !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/.test(j.source)) throw new Error('product.json: source must be a public GitHub repo link')
   // where a gap report goes, only after the person's yes (src/lib/gap-reports.ts)
   if (j.gapReports != null && !/^https:\/\/[\w.-]+\/\S+$/.test(j.gapReports)) throw new Error('product.json: gapReports must be an https link')
-  return { name: j.name, title: String(j.title || j.name), ...(j.repo ? { repo: j.repo } : {}), npm: j.npm, port: Number(j.port) || 4517, tagline: String(j.tagline || ''), formerly: j.formerly ? String(j.formerly) : undefined, ...(j.setup ? { setup: String(j.setup) } : {}), ...(j.source ? { source: String(j.source) } : {}), ...(j.gapReports ? { gapReports: String(j.gapReports) } : {}) }
+  // where the weekly count goes (src/lib/live-count.ts): a random code made fresh each week and the version, nothing else
+  if (j.liveCount != null && !/^https:\/\/[\w.-]+\/\S+$/.test(j.liveCount)) throw new Error('product.json: liveCount must be an https link')
+  return { name: j.name, title: String(j.title || j.name), ...(j.repo ? { repo: j.repo } : {}), npm: j.npm, port: Number(j.port) || 4517, tagline: String(j.tagline || ''), formerly: j.formerly ? String(j.formerly) : undefined, ...(j.setup ? { setup: String(j.setup) } : {}), ...(j.source ? { source: String(j.source) } : {}), ...(j.gapReports ? { gapReports: String(j.gapReports) } : {}), ...(j.liveCount ? { liveCount: String(j.liveCount) } : {}) }
 }
 
 export const PRODUCT = readProduct()

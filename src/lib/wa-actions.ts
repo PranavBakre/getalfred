@@ -120,7 +120,8 @@ function chat(r: ActionResolver, to: unknown, kind: 'any' | 'person' | 'group' =
   return c
 }
 const target = (c: ResolvedChat, to: unknown) => ({ to: String(to ?? c.ref), chatRef: c.ref, jid: c.jid, name: c.name, isGroup: c.isGroup })
-const who = (c: { name: string; isGroup: boolean }) => (c.isGroup ? `the group ${plainName(c.name)}` : plainName(c.name))
+// someone saved by number (contact_add) is named as new, like in a message's check
+const who = (c: { name: string; isGroup: boolean; newContact?: true }) => (c.isGroup ? `the group ${plainName(c.name)}` : `${plainName(c.name)}${c.newContact ? ' (new contact, saved by number)' : ''}`)
 /** his own account: nobody else's chat (`self`: with "Ask before sending messages" off, his own ask goes at once) */
 const mine = (action: string, extra = '') => ({ to: 'you', chatRef: `self:${action}${extra ? `:${extra}` : ''}`, jid: '', name: 'you', isGroup: false, self: true as const })
 /** a one-to-one chat it reaches, for the cold guard (groups are not counted, as for messages) */

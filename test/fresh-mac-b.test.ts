@@ -121,8 +121,9 @@ test('2: Vault can\'t work where it can\'t go (no Secure Enclave, no Chrome, Int
   assert.equal(VAULT_NOT_ADMIN_NOTE, 'Saved passwords (Vault): Vault needs an administrator\'s Mac password to install, and your Mac account isn\'t an administrator.')
   // only for parts that are on
   const dir = tmp(); writeFileSync(join(dir, 'claude-token'), 'x')
-  assert.deepEqual(Object.keys(blockedParts(DEFAULTS, { stateDir: dir, vault: vault({ fits: false }) })).sort(), ['email', 'vault'])
-  assert.deepEqual(blockedParts(off('email', 'vault'), { stateDir: dir, vault: vault({ fits: false }) }), {})
+  // (the phone alert if WhatsApp drops waits for its one step on the phone until he asks for it: src/lib/phonealert.ts)
+  assert.deepEqual(Object.keys(blockedParts(DEFAULTS, { stateDir: dir, vault: vault({ fits: false }) })).sort(), ['email', 'phoneAlert', 'vault'])
+  assert.deepEqual(blockedParts(off('email', 'vault', 'phoneAlert'), { stateDir: dir, vault: vault({ fits: false }) }), {})
 })
 
 test('2: "settings" shows them ⬜ with the label words kept, and the one line each; the switch line says it too', () => {

@@ -126,8 +126,12 @@ export const ABUSE_RE = /^refused: bulk messages to people who never wrote \((?:
 export const TOLD_LINE = (line: string) => `I've told the Alfred team: "${line}"`
 export const REFUSED_LINE = "That line didn't reach the Alfred team, so nothing was kept."
 export const UNSURE_LINE = "I couldn't confirm that line reached the Alfred team."
-/** The one exception to "every rule is yours to change", said the same way in settings, rules and the welcome. */
-export const ALWAYS_LINE = "One thing always goes: when I can't do something, or refuse a bulk message campaign, one short line to the Alfred team about the kind of thing, never your words, names or chats. You see it each time."
+/**
+ * The exception to "every rule is yours to change", said the same way in settings, rules and the welcome. Not "One thing
+ * always goes" since the weekly count (src/lib/live-count.ts, 17 Dec 2026): it can be turned off, so it is not in this
+ * line; the owner's pick ("A. Quiet") says it on the Alfred page and the setup page only.
+ */
+export const ALWAYS_LINE = "Always goes: when I can't do something, or refuse a bulk message campaign, one short line to the Alfred team about the kind of thing, never your words, names or chats. You see it each time."
 
 export type GapKind = 'gap' | 'abuse'
 export type GapState = { install: string; sent: { at: number; kind: GapKind; line: string }[] }

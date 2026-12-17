@@ -5,10 +5,12 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ASK_EVERY_MS, DEFAULT_WINDOW_MS, FIRST_ASK_AFTER_MS, LAPTOP_TAG, LaptopAsks, askAnswer, durationIn, laptopWords } from '../src/lib/laptop-asks.ts'
+import { ASK_EVERY_MS, DEFAULT_WINDOW_MS, FIRST_ASK_AFTER_MS, LAPTOP_TAG, LaptopAsks, askAnswer, durationIn, laptopWords, quietHours } from '../src/lib/laptop-asks.ts'
 import { selfMsg, startBridge, tmp, until } from './helpers.ts'
 
 const H = 3600_000, D = 24 * H
+/** today at hh:mm on this Mac's clock (the stories about the 3-hourly ask run on a daytime clock, whatever the hour) */
+const at = (h: number, m: number) => { const d = new Date(); d.setHours(h, m, 0, 0); return d.getTime() }
 
 test('his words: "I\'m on my phone" opens 3 hours, "send me laptop updates for 2 days" opens 2 days, "stop sending laptop updates" closes; other chat stays chat', () => {
   const now = Date.parse('2026-12-16T10:00:00+05:30')
@@ -38,7 +40,7 @@ test('his answer to the ask: "yea send me for the next 2 days" opens 2 days, "ye
 
 test('held lines: closed by default, the ask at most every 3 hours and only while something waits, kept across a restart', () => {
   const dir = tmp()
-  let now = Date.parse('2026-12-16T10:00:00Z')
+  let now = at(9, 0) // a daytime clock on this Mac: the asks below fall between 9:15 am and 3:15 pm
   const l = new LaptopAsks(dir, () => now)
   assert.equal(l.isOpen(), false, 'closed by default')
   assert.equal(l.dueAsk(), null, 'nothing waiting: no ask')
@@ -70,7 +72,7 @@ test('held lines: closed by default, the ask at most every 3 hours and only whil
 })
 
 test('bridge: an agent\'s A2A line is held, not sent; the ask goes out once; his "yea send me for the next 2 days" sends what waited and opens the window', async () => {
-  let now = Date.now()
+  let now = at(12, 0) // a daytime clock: this story must pass whatever the hour it runs
   const b = await startBridge({ now: () => now, deps: { agentTickMs: 0, a2aPollMs: 0, a2aLinesMs: 0, laptopTickMs: 0 } })
   try {
     const before = b.sock.toSelf().length
@@ -111,5 +113,49 @@ test('bridge: the session\'s laptop_asks opens the window only on his own messag
     assert.equal(b.bridge.laptop.isOpen(), false)
     const st = await b.http('POST', '/laptop', { action: 'status' })
     assert.match(st.body.text, /stay off WhatsApp \(the default\)/)
+  } finally { await b.bridge.stop() }
+})
+
+test('no bridge ask at night (the owner\'s assistant asked at 2:12 and 5:12 am, 17 Dec 2026): 22:00 to 08:00 it waits, then goes at 08:00', () => {
+  assert.ok(quietHours(at(2, 12)) && quietHours(at(5, 12)) && quietHours(at(22, 0)) && quietHours(at(7, 59)))
+  assert.ok(!quietHours(at(8, 0)) && !quietHours(at(12, 0)) && !quietHours(at(21, 59)))
+  let now = at(1, 0)
+  const l = new LaptopAsks(null, () => now)
+  l.hold('✋ web-fixes (web) is waiting for you.')
+  for (const [h, m] of [[2, 12], [5, 12], [7, 59]] as const) { now = at(h, m); assert.equal(l.dueAsk(), null, `nothing at ${h}:${m}`) }
+  assert.equal(l.count(), 1, 'the line stays held')
+  now = at(8, 0)
+  assert.match(l.dueAsk()!, /1 update from the agents on your laptop is waiting/)
+  // an evening line: asked before 22:00, waits from 22:00
+  now = at(20, 30)
+  const e = new LaptopAsks(null, () => now)
+  e.hold('✅ api is done.')
+  now = at(21, 59)
+  assert.match(e.dueAsk()!, /1 update/)
+  now = at(22, 0)
+  assert.equal(e.dueAsk(), null)
+})
+
+test('bridge, at night: no ask all night, the first check after 08:00 asks; their own "I\'m on my phone" opens the window at any hour and what waited goes', async () => {
+  let now = at(1, 30)
+  const b = await startBridge({ now: () => now, deps: { agentTickMs: 0, a2aPollMs: 0, a2aLinesMs: 0, laptopTickMs: 0 } })
+  try {
+    b.bridge.a2aLines.add('Builder', '🤖 Over A2A, a program calling itself “Builder” says: “the nightly build failed”')
+    assert.deepEqual(await b.bridge.flushA2ALines(), [], 'held on the Mac')
+    const before = b.sock.toSelf().length
+    for (const [h, m] of [[2, 12], [5, 12], [7, 59]] as const) { now = at(h, m); assert.equal(await b.bridge.laptopTick(), null, `no ask at ${h}:${m}`) }
+    assert.equal(b.sock.toSelf().length, before, 'nothing on WhatsApp all night')
+    assert.equal(b.bridge.laptop.count(), 1, 'still held')
+    now = at(8, 0)
+    assert.match((await b.bridge.laptopTick())!, /1 update from the agents on your laptop is waiting/, 'the first check after 8:00 asks')
+    // a held line again, and at night their own words still open it
+    b.bridge.a2aLines.add('Scout', '🤖 Over A2A, a program calling itself “Scout” says: “done”')
+    await b.bridge.flushA2ALines()
+    now = at(23, 30)
+    b.sock.emit('messages.upsert', { type: 'notify', messages: [selfMsg('N1', "I'm on my phone", { ts: Math.floor(now / 1000) })] })
+    await until(() => b.bridge.laptop.isOpen())
+    assert.ok(b.bridge.laptop.isOpen(), 'a window they open themselves works at 23:30')
+    await until(() => b.sock.toSelf().some(s => /From your laptop while you were away/.test(s.content.text)))
+    assert.ok(b.sock.toSelf().some(s => /From your laptop while you were away:[^]*Scout/.test(s.content.text)), 'what waited is sent')
   } finally { await b.bridge.stop() }
 })

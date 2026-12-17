@@ -4,7 +4,7 @@
 #   <name>                  what is running (same as status)
 #   <name> install          first run: checks the Mac, links WhatsApp, one optional switch, starts it (the install line runs this)
 #   <name> status           is it running? WhatsApp linked? which parts are on? which version?
-#   <name> update           get the newest release now (it also checks by itself at login and twice a day)
+#   <name> update           get the newest release now (it also checks by itself at login and every hour)
 #   <name> rollback         go back to the version before
 #   <name> uninstall        stop it, unlink WhatsApp, remove everything it put on this Mac
 #   <name> link             link WhatsApp again (a QR code right here)
@@ -57,6 +57,7 @@ REL_VAR=${UPNAME}_RELEASES                                  # dir:PATH = release
 RELEASES=${(P)REL_VAR}
 BROWSER_VAR=${UPNAME}_BROWSER                               # headless (default) | window | off
 SELFTEST_VAR=${UPNAME}_SELFTEST_CMD                         # tests only: a quick stand-in for the full self-test
+WAIT_VAR=${UPNAME}_UPDATE_WAIT                              # tests only: "MAX EVERY" seconds an update waits for a free moment
 PREPARE_VAR=${UPNAME}_PREPARE_CMD                           # tests only: instead of npm ci (no download in a test)
 ACCEPT_VAR=${UPNAME}_ACCEPT_PROMPTS_OFF                      # no terminal: 1 = the person said yes to permission prompts off
 TOOLDIRS_VAR=${UPNAME}_TOOL_DIRS                            # tests only: where Homebrew and an administrator's tools are looked for
@@ -315,8 +316,8 @@ auth_header() { [[ -r $STATE/token ]] && print -r -- "header = \"authorization: 
 bridge_get() { auth_header | curl -fsS -m 5 -K - http://127.0.0.1:$PORT$1 2>/dev/null }
 loaded() { launchctl print $DOMAIN/$1 >/dev/null 2>&1 }
 istate_get() { [[ -r $ISTATE ]] && /usr/bin/plutil -extract $1 raw -o - $ISTATE 2>/dev/null }
-istate_set() {  # istate_set key value   (a tiny JSON object, written whole)
-  ${NODE:-$(find_node)} -e 'const fs=require("fs"),[p,k,v]=process.argv.slice(1);let j={};try{j=JSON.parse(fs.readFileSync(p,"utf8"))}catch{};j[k]=v;fs.writeFileSync(p+".tmp",JSON.stringify(j,null,1)+"\n");fs.renameSync(p+".tmp",p)' $ISTATE $1 "$2"
+istate_set() {  # istate_set key value [key value ...]   (a tiny JSON object, written whole)
+  ${NODE:-$(find_node)} -e 'const fs=require("fs"),[p,...kv]=process.argv.slice(1);let j={};try{j=JSON.parse(fs.readFileSync(p,"utf8"))}catch{};for(let i=0;i+1<kv.length;i+=2)j[kv[i]]=kv[i+1];fs.writeFileSync(p+".tmp",JSON.stringify(j,null,1)+"\n");fs.renameSync(p+".tmp",p)' $ISTATE "$@"
 }
 vcmp() {  # vcmp a b -> 0 if a > b
   local -a x=(${(s:.:)1}) y=(${(s:.:)2}); local i
@@ -409,19 +410,27 @@ write_config() {  # this Mac's settings, kept across versions in $APP/config.env
   CLAUDE_WA_CONFIG=$CONF $NODE $APP/current/scripts/kit-config.ts files >>$LOG 2>&1
 }
 
+# The minute of each hour this Mac looks for a release: picked at random once and kept, so every Mac doesn't ask npm at
+# the same moment (owner, 17 Dec 2026: 0.10.0 went out at 01:10 IST and most Macs only took it at 11:17).
+update_minute() {
+  local m=$(istate_get update_minute)
+  [[ $m == <0-59> ]] || { m=$(( RANDOM % 60 )); istate_set update_minute $m }
+  print -r -- $m
+}
+
 update_plist() {
-  local p=$APP/launchd/$LABEL_PREFIX.update.plist
+  local p=$APP/launchd/$LABEL_PREFIX.update.plist m=$(update_minute)
   mkdir -p $APP/launchd
   cat > $p <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- $TITLE: looks for a new release at login and twice a day; tests it before switching; goes back by itself if it fails. -->
+<!-- $TITLE: looks for a new release at login and every hour; tests it before switching; switches only while it is free; goes back by itself if it fails. -->
 <plist version="1.0"><dict>
   <key>Label</key><string>$LABEL_PREFIX.update</string>
   <key>ProgramArguments</key><array><string>/bin/zsh</string><string>$APP/current/bin/cli</string><string>update</string><string>--auto</string></array>
   <key>EnvironmentVariables</key><dict><key>HOME</key><string>$HOME</string><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>$( [[ -n ${(P)HOMEVAR} ]] && print -r -- "<key>$HOMEVAR</key><string>$APP</string>" )$( [[ -n ${(P)PREFIX_VAR} ]] && print -r -- "<key>$PREFIX_VAR</key><string>$LABEL_PREFIX</string>" )$( [[ -n ${(P)PORT_VAR} ]] && print -r -- "<key>$PORT_VAR</key><string>$PORT</string>" )$( [[ -n ${(P)TMUXNAME_VAR} ]] && print -r -- "<key>$TMUXNAME_VAR</key><string>$TMUXNAME</string>" )$( [[ -n ${(P)SANDBOX_VAR} ]] && print -r -- "<key>$SANDBOX_VAR</key><string>${(P)SANDBOX_VAR}</string><key>$STANDIN_VAR</key><string>1</string>" )$( [[ -n $RELEASES ]] && print -r -- "<key>$REL_VAR</key><string>$RELEASES</string>" )</dict>
   <key>RunAtLoad</key><true/>
-  <key>StartCalendarInterval</key><array><dict><key>Hour</key><integer>11</integer><key>Minute</key><integer>17</integer></dict><dict><key>Hour</key><integer>23</integer><key>Minute</key><integer>17</integer></dict></array>
+  <key>StartCalendarInterval</key><dict><key>Minute</key><integer>$m</integer></dict>
   <key>StandardOutPath</key><string>$APP/logs/update.log</string><key>StandardErrorPath</key><string>$APP/logs/update.log</string>
   <key>ProcessType</key><string>Background</string>
 </dict></plist>
@@ -498,7 +507,7 @@ cmd_install() {
   # 1. Welcome
   clear_screen
   if (( FANCY )); then
-    # The title, the picture, what it is, four lines on how it runs (the yes to permission prompts off is given here)
+    # The title, the picture, what it is, five lines on how it runs (the yes to permission prompts off is given here)
     # and the key line. The picture is the owner's design: the atom beside the word (assets/alfred.txt, 89 columns)
     # in a window wide and tall enough for it and everything under it; the word alone (assets/alfred-word.txt, 45
     # columns) in a default 80 x 24 window; none in a smaller one.
@@ -508,7 +517,8 @@ cmd_install() {
       "  ${D}·${R} Claude Code runs with permission prompts off, so it works while you're away."
       "  ${D}·${R} It links WhatsApp the way WhatsApp Web does (unofficial, a small risk)."
       "  ${D}·${R} What it reads goes to Claude. Nothing goes to anyone without your yes."
-      "  ${D}·${R} One exception: a short line to the Alfred team when it can't do something."
+      "  ${D}·${R} Exceptions: a short line to the Alfred team when it can't do something."
+      "  ${D}·${R} And a weekly count: a random code, new each week, and Alfred's version."
       ""
     )
     local keys="Press Enter to set it up · Esc to leave"
@@ -630,7 +640,7 @@ cmd_install() {
   if (( started == 0 )); then done_add "$(okline "$TITLE is running" 'in the background, and after a restart')"
   elif (( started == 2 )); then done_add "$(warn "$TITLE is set up but not started" "tell the person: Claude Code will run with permission prompts off, so it can work while they're away; WhatsApp links like WhatsApp Web (unofficial); it works while the laptop is awake. After their yes: $ACCEPT_VAR=1 $RUN start")"
   else done_add "$(warn "$TITLE did not start" "if its items are switched off in System Settings > General > Login Items & Extensions, switch them on, then $RUN repair (log: $STATE/bridge.log)")"; fi
-  load_service $(update_plist >/dev/null; print $LABEL_PREFIX.update) && done_add "$(okline 'Updates' 'it checks at login and twice a day')"
+  load_service $(update_plist >/dev/null; print $LABEL_PREFIX.update) && done_add "$(okline 'Updates' 'it checks at login and every hour')"
   apps_screen
   (( started == 0 )) && files_screen
   (( started == 0 )) && browser_screen
@@ -1186,10 +1196,80 @@ activate() {  # activate VERSION [1 = the services ran before: always start them
 }
 
 mark_bad() { local b=$(istate_get bad_versions); istate_set bad_versions "${b:+$b,}$1" }
+# What the last update did, and when ("update yourself" on WhatsApp reads it: src/lib/upkeep.ts).
+result() { istate_set last_result "$1" last_result_at "$(date -u +%FT%TZ)" }
+
+# Is Alfred in the middle of his work (a reply being written, a command or helper running in the session, a job on the
+# board, a message going out, a conversation going on)? The bridge says (GET /busy?waited=SECONDS, how long the tested
+# release has waited: src/lib/upkeep.ts). Prints why and succeeds while busy; fails when free. No bridge running (curl
+# can't connect) or one from before /busy (404) = free: nothing to cut off. Any other failure (no answer in time, an
+# error, a refused token) = busy, until the release has waited two days.
+busy_now() {
+  local waited=${1:-0} out rc code body why
+  out=$(auth_header | curl -sS -m 20 -K - -w '\n%{http_code}' "http://127.0.0.1:$PORT/busy?waited=$waited" 2>/dev/null); rc=$?
+  (( rc == 7 )) && return 1
+  code=${out##*$'\n'} body=${out%$'\n'*}
+  [[ $code == 404 ]] && return 1
+  if (( rc == 0 )) && [[ $code == 200 ]]; then
+    why=$(print -r -- $body | $NODE -e 'try{const j=JSON.parse(require("fs").readFileSync(0,"utf8"));if(j.busy)console.log(String(j.busy).replace(/[^\w ,.:()-]/g,"").slice(0,80))}catch{console.log("an answer it could not read")}' 2>/dev/null)
+    [[ -n $why ]] && { print -r -- $why; return 0 }
+    return 1
+  fi
+  (( waited >= 172800 )) && return 1
+  print -r -- "the bridge did not say whether it is free (curl $rc, HTTP ${code:-none})"; return 0
+}
+
+waited_for() {  # seconds since release $1 was tested here (0 = not tested yet)
+  local t=$APP/versions/$1/.tested
+  [[ -f $t ]] && print -r -- $(( EPOCHSECONDS - $(stat -f %m $t 2>/dev/null || print $EPOCHSECONDS) )) || print 0
+}
+
+# An update never switches in the middle of his work: it restarts the bridge (the WhatsApp link, the quick talker, sends
+# in flight), the keeper and Alfred's browser. Waits until Alfred is free, at most 45 minutes, looking every 30 s; then
+# the next hourly check tries again (the tested version is kept for it).
+wait_free() {  # wait_free VERSION
+  local -a w=(${=${(P)WAIT_VAR:-2700 30}}); local max=${w[1]:-2700} every=${w[2]:-30} waited=0 why
+  while why=$(busy_now $(waited_for $1)); do
+    (( waited == 0 )) && log "update: waiting for $TITLE to finish what it is doing ($why)"
+    (( waited >= max )) && return 1
+    sleep $every; (( waited += every ))
+    touch $APP/.update-lock 2>/dev/null   # a long wait is not a lock left behind by a killed update
+  done
+  return 0
+}
+
+update_running() {  # an update holds the lock: its process is alive and the lock was touched within the hour
+  local lock=$APP/.update-lock holder age
+  [[ -d $lock ]] || return 1
+  holder=$(<$lock/pid 2>/dev/null); age=$(( EPOCHSECONDS - $(stat -f %m $lock 2>/dev/null || print 0) ))
+  [[ -n $holder ]] && kill -0 $holder 2>/dev/null && (( age < 3600 ))
+}
+
+# The hourly timer, written again by this version and reloaded when launchd still has another one. An update is run by
+# the version before it, which writes its own timer and can't reload the job it runs in: the new bridge runs this two
+# minutes after it starts (src/lib/upkeep.ts). Never while an update runs (reloading its job would end it): "busy".
+cmd_update_timer() {
+  load_conf
+  [[ -e $APP/current ]] || { say "failed"; return 1 }
+  local src; src=$(update_plist)
+  local dst=$HOME/Library/LaunchAgents/$LABEL_PREFIX.update.plist
+  if cmp -s $src $dst && loaded $LABEL_PREFIX.update; then say "current"; return 0; fi
+  if update_running; then say "busy"; return 75; fi
+  if load_service $LABEL_PREFIX.update; then log "update timer: every hour at minute $(update_minute), and at login"; say "reloaded"; return 0; fi
+  say "failed"; return 1
+}
 
 cmd_update() {
   load_conf
   [[ -e $APP/current ]] || { say "$TITLE is not installed yet."; return 1 }
+  if [[ $1 == --check ]]; then   # "update yourself" on WhatsApp asks this first (src/lib/upkeep.ts): one word and a version, nothing changes
+    local -a c=(${=$(latest_release)})
+    if [[ -z $c[1] ]]; then say "offline"
+    elif ! vcmp $c[1] $VERSION; then say "newest $VERSION"
+    elif [[ ,$(istate_get bad_versions), == *,$c[1],* ]]; then say "skipped $c[1]"
+    else say "newer $c[1]"; fi
+    return 0
+  fi
   local lock=$APP/.update-lock
   if ! mkdir $lock 2>/dev/null; then
     # a lock left by an update that was killed (logout, shutdown) must not stop updates for good
@@ -1203,22 +1283,45 @@ cmd_update() {
   local cur=$VERSION line v where check
   line=$(latest_release $UPDATE_TO)
   local -a w=(${=line}); v=$w[1] where=$w[2] check=$w[3]
-  if [[ -z $v ]]; then log "update check: no release found (offline, or npm could not reach $(releases_source))"; istate_set last_result "could not check for updates (offline?)"; [[ $1 == --auto ]] || say "Could not reach the releases; nothing changed."; return 0; fi
+  if [[ -z $v ]]; then log "update check: no release found (offline, or npm could not reach $(releases_source))"; result "could not check for updates (offline?)"; [[ $1 == --auto ]] || say "Could not reach the releases; nothing changed."; return 0; fi
   istate_set last_check "$(date -u +%FT%TZ)"
-  if ! vcmp $v $cur; then [[ $1 == --auto ]] || say "$TITLE $cur is the latest."; istate_set last_result "up to date ($cur)"; return 0; fi
+  if ! vcmp $v $cur; then [[ $1 == --auto ]] || say "$TITLE $cur is the latest."; result "up to date ($cur)"; return 0; fi
   if [[ ,$(istate_get bad_versions), == *,$v,* ]]; then log "update: $v failed before; skipping it"; [[ $1 == --auto ]] || say "$v failed its checks before; staying on $cur."; return 0; fi
   [[ $1 == --auto ]] || say "Updating $TITLE $cur -> $v…"
-  log "update: $cur -> $v"
-  local dl=$APP/downloads
-  if ! fetch_release $v $where $check $dl || ! unpack_release $dl/$NAME-$v.tar.gz $v; then
-    log "update: could not get $v; still on $cur"; [[ $1 == --auto ]] || say "Could not get $v; still on $cur (see $LOG)."; return 1
+  # a release an earlier run fetched and tested, then left waiting for a free moment: not fetched or tested again
+  local tested=0
+  [[ -s $APP/versions/$v/.tested && $(<$APP/versions/$v/.tested) == $(<$APP/versions/$v/.release-sha256 2>/dev/null) ]] && tested=1
+  if (( ! tested )); then
+    log "update: $cur -> $v"
+    local dl=$APP/downloads
+    if ! fetch_release $v $where $check $dl || ! unpack_release $dl/$NAME-$v.tar.gz $v; then
+      result "could not get $v; still on $cur"
+      log "update: could not get $v; still on $cur"; [[ $1 == --auto ]] || say "Could not get $v; still on $cur (see $LOG)."; return 1
+    fi
+    if ! prepare_version $APP/versions/$v || ! { selftest_version $APP/versions/$v || selftest_version $APP/versions/$v }; then
+      mark_bad $v; rm -rf $APP/versions/$v
+      result "$v failed its checks and was not installed; still on $cur"
+      log "update: $v failed its own tests (logs/selftest-$v.log); not switched, still on $cur"
+      [[ $1 == --auto ]] || say "$v failed its checks, so nothing changed: still on $cur."
+      return 1
+    fi
+    cp $APP/versions/$v/.release-sha256 $APP/versions/$v/.tested 2>/dev/null
   fi
-  if ! prepare_version $APP/versions/$v || ! { selftest_version $APP/versions/$v || selftest_version $APP/versions/$v }; then
-    mark_bad $v; rm -rf $APP/versions/$v
-    istate_set last_result "$v failed its checks and was not installed; still on $cur"
-    log "update: $v failed its own tests (logs/selftest-$v.log); not switched, still on $cur"
-    [[ $1 == --auto ]] || say "$v failed its checks, so nothing changed: still on $cur."
-    return 1
+  # Never in the middle of his work. Typed in a chat on the Mac: the update job waits for the free moment, not this command.
+  if [[ $1 != --auto ]] && busy_now $(waited_for $v) >/dev/null; then
+    if [[ -n $UPDATE_TO ]]; then   # the update job would take the newest, not this one: say so instead of handing over
+      say "$TITLE is in the middle of something. Run this again when it's done; nothing changed."; return 1
+    fi
+    result "$v is ready; it switches when $TITLE is free"
+    say "$v is ready. $TITLE is in the middle of something, so it switches by itself as soon as that's done."
+    trap - EXIT TERM HUP INT; rm -rf -- $lock   # the job takes the lock itself (never removed from under it here)
+    launchctl kickstart $DOMAIN/$LABEL_PREFIX.update 2>/dev/null || log "update: the update job did not start; the next hourly check switches"
+    return 0
+  fi
+  if ! wait_free $v; then
+    result "$v is ready; it switches when $TITLE is free"
+    log "update: $v is ready, but $TITLE was busy all along; the next check switches"
+    return 0
   fi
   local prev_before=$(readlink $APP/previous 2>/dev/null) had=0
   loaded $LABEL_PREFIX.bridge && had=1
@@ -1227,11 +1330,13 @@ cmd_update() {
     mark_bad $v
     activate $cur $had || log "update: going back to $cur failed too"
     [[ -n $prev_before ]] && ln -sfn $prev_before $APP/previous || rm -f $APP/previous
-    istate_set last_result "$v failed after switching and was rolled back to $cur"
+    rm -f $APP/versions/$v/.tested
+    result "$v failed after switching and was rolled back to $cur"
     [[ $1 == --auto ]] || say "$v did not run here, so it went back to $cur by itself."
     return 1
   fi
-  istate_set installed $v; istate_set previous $cur; istate_set last_result "updated $cur -> $v"
+  rm -f $APP/versions/$v/.tested
+  istate_set installed $v previous $cur; result "updated $cur -> $v"
   tell_whats_new $v
   # keep the newest three
   local -a old=($APP/versions/[0-9]*(N/nOn)); local d keep=($v $cur)
@@ -1370,6 +1475,7 @@ case $cmd in
   install) cmd_install "$@" ;;
   status) cmd_status ;;
   update) [[ $1 == --to ]] && { UPDATE_TO=$2; shift 2 }; cmd_update "$@" ;;
+  update-timer) cmd_update_timer ;;   # the new bridge: the hourly timer written again and reloaded (src/lib/upkeep.ts)
   rollback) cmd_rollback ;;
   uninstall) cmd_uninstall "$@" ;;
   link) cmd_link "$@" ;;

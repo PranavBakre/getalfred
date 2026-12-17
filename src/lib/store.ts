@@ -29,7 +29,9 @@ export type DraftItem =
       /** people mentioned (written @Name in a bubble), resolved when the check was made */
       mentions?: { name: string; jid: string }[]
       /** a group message that mentions everyone (@all) */
-      mentionAll?: true }
+      mentionAll?: true
+      /** saved by number with contact_add (src/lib/new-contacts.ts): no chat with him yet; shown to him as a new contact */
+      newContact?: true }
   /**
    * Anything else WhatsApp does (16 Dec 2026, ported from the owner's own assistant: "everything that I can do on
    * WhatsApp"): one action of src/lib/wa-actions.ts, checked and worded when the check was made. `line` is exactly what
@@ -38,10 +40,10 @@ export type DraftItem =
    */
   | { kind: 'action'; action: string; to: string; chatRef: string; jid: string; name: string; isGroup: boolean
       data: Record<string, unknown>; line: string; reach?: { chatRef: string; words: string }[]; self?: true }
-  | { kind: 'file'; to: string; chatRef: string; jid: string; name: string; isGroup: boolean; file: FileInfo; caption?: string }
+  | { kind: 'file'; to: string; chatRef: string; jid: string; name: string; isGroup: boolean; file: FileInfo; caption?: string; newContact?: true }
   | { kind: 'forward'; to: string; chatRef: string; jid: string; name: string; isGroup: boolean
       /** the message forwarded: from which chat, its words (a text message) or its file (a photo, a document) */
-      fromRef: string; fromName: string; key: MsgKey; text?: string; file?: FileInfo }
+      fromRef: string; fromName: string; key: MsgKey; text?: string; file?: FileInfo; newContact?: true }
   | { kind: 'react'; to: string; chatRef: string; jid: string; name: string; isGroup: boolean
       emoji: string; messageRef: string; key: { remoteJid: string; id: string; fromMe: boolean; participant?: string }
       quotedText: string }
@@ -57,7 +59,7 @@ export type DraftItem =
    */
   | { kind: 'group'; to: string; chatRef: string; jid: string; name: string; isGroup: true
       /** the people to add, as resolved when the check was made (never him: he is in it as its maker) */
-      members: { name: string; chatRef: string; jid: string }[]
+      members: { name: string; chatRef: string; jid: string; newContact?: true }[]
       /** the first messages in the new group; may be empty */
       messages: string[]
       /** groups he already has with these people, when he asked for a new one anyway: his check says so */
@@ -70,7 +72,7 @@ export type DraftItem =
    */
   | { kind: 'manage'; to: string; chatRef: string; jid: string; name: string; isGroup: true
       action: ManageAction
-      people?: { name: string; chatRef: string; jid: string }[]
+      people?: { name: string; chatRef: string; jid: string; newContact?: true }[]
       text?: string }
 
 export type ManageAction = 'promote' | 'demote' | 'add' | 'remove' | 'subject' | 'description' | 'leave'
