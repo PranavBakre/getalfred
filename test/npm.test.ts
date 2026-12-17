@@ -189,9 +189,9 @@ test('the page for Claude: not a Mac = say so and stop, installing and changing 
   assert.match(mac, /Then stop\./)
   for (const step of ['Homebrew.pkg', 'claude.ai/install.sh', 'brew install', 'nohup npx']) assert.ok(page.indexOf('## 1. Is this chat on their Mac?') < page.indexOf(step), `the Mac check comes before ${step}`)
   assert.match(page.split('\n## ')[0], /1\. Alfred runs on their Mac, from a chat that runs on that Mac\. Check that first \(step 1\)\./, 'and the page says so first, in case only a summary of it is read')
-  // the five lines are the welcome's own, word for word, and their yes is asked before anything is added
+  // the six lines are the welcome's own, word for word, and their yes is asked before anything is added
   const cli = readFileSync(join(REPO, 'bin', 'cli'), 'utf8')
-  for (const line of ['Claude Code runs with permission prompts off, so it works while you\'re away.', 'It links WhatsApp the way WhatsApp Web does (unofficial, a small risk).', 'What it reads goes to Claude. Nothing goes to anyone without your yes.', 'Exceptions: a short line to the Alfred team when it can\'t do something.', 'And a weekly count: a random code, new each week, and Alfred\'s version.']) {
+  for (const line of ['Claude Code runs with permission prompts off, so it works while you\'re away.', 'It links WhatsApp the way WhatsApp Web does (unofficial, a small risk).', 'What it reads goes to Claude. Nothing goes to anyone without your yes.', 'Exceptions: a short line to the Alfred team when it can\'t do something.', 'And a weekly count: a random code, new each week, and Alfred\'s version.', 'And if an update fails: where it failed, never anything of yours.']) {
     assert.ok(cli.includes(line), `the welcome says: ${line}`)
     assert.ok(page.includes(line.replace('so it works', 'so it can work')), `the page shows it: ${line}`)
   }

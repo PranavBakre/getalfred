@@ -60,7 +60,7 @@ Tell them how it is, in two or three short lines. Offer to repair it, link Whats
 - Remove, only after a clear yes: `~/.alfred/current/bin/cli uninstall --yes`.
 
 After a repair or a new link, follow steps 7 and 8.
-If the repair says it is set up but not started, it never had their yes: show the five lines of step 4, and only
+If the repair says it is set up but not started, it never had their yes: show the six lines of step 4, and only
 after a clear yes run `ALFRED_ACCEPT_PROMPTS_OFF=1 ~/.alfred/current/bin/cli start`.
 If they came because WhatsApp told them Claude needs them to sign in again, do "Fix Alfred's sign-in" below.
 
@@ -104,14 +104,15 @@ Tell them what will happen, in short lines. Only the parts that apply:
 - "If WhatsApp says it can't link more devices, log out an old one there first."
 - "Your Mac will say Alfred added background items (it may name zsh or node). That's expected."
 
-Then show these five lines, word for word:
+Then show these six lines, word for word:
 - Claude Code runs with permission prompts off, so it can work while you're away.
 - It links WhatsApp the way WhatsApp Web does (unofficial, a small risk).
 - What it reads goes to Claude. Nothing goes to anyone without your yes.
 - Exceptions: a short line to the Alfred team when it can't do something. Or when it refuses a bulk message campaign (a count only). Never your words, names or chats, and they see each line.
 - And a weekly count: a random code, new each week, and Alfred's version. "stop counting me" turns it off.
+- And if an update fails: where it failed, never anything of yours. That is the step, Alfred's versions, the macOS, chip and node versions, and the error's name and place in Alfred's code. "stop counting me" turns that off too.
 
-Ask: "OK to go ahead?" Only a clear yes goes on. If they already said yes to these five lines in this chat, don't ask again.
+Ask: "OK to go ahead?" Only a clear yes goes on. If they already said yes to these six lines in this chat, don't ask again.
 
 ## 5. Add what is missing (skip what is there), in this order
 **Apple's command line tools: don't install them.** On Apple silicon with macOS 15 or newer, Alfred doesn't need them:

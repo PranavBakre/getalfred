@@ -63,13 +63,13 @@ export function countWords(text: string): 'off' | 'on' | null {
   return null
 }
 
-export const COUNT_OFF_TEXT = "Done: I won't send the weekly count any more. Say count me again to turn it back on."
-export const COUNT_ON_TEXT = "Done: once a week I'll send the Alfred team a random code that changes every week, plus my version, so they can count how many Alfreds are running. Say stop counting me to turn it off."
+export const COUNT_OFF_TEXT = "Done: I won't send the weekly count, or a note when an update fails here, any more. Say count me again to turn them back on."
+export const COUNT_ON_TEXT = "Done: once a week I'll send the Alfred team a random code that changes every week, plus my version, so they can count how many Alfreds are running. And if an update fails here, I'll tell them where it failed, never anything of yours. Say stop counting me to turn it off."
 export const COUNT_ENV_OFF_TEXT = 'Counting is switched off on this Mac by a setting, so nothing is sent either way.'
 /** "settings": the choice, where he can see it and switch it (like keep-awake). */
-export const COUNT_NOTE_ON = 'Once a week I send the Alfred team a random code (new each week) and my version, to count running Alfreds. Say stop counting me to turn it off.'
-export const COUNT_NOTE_OFF = 'Not counted: say count me again to send the weekly count (a random code, new each week, and my version).'
-export const COUNT_NOTE_SETTING_OFF = 'Not counted: the weekly count is switched off on this Mac by a setting.'
+export const COUNT_NOTE_ON = 'Once a week I send the Alfred team a random code (new each week) and my version, to count running Alfreds, and where an update failed if one fails here (never anything of yours). Say stop counting me to turn it off.'
+export const COUNT_NOTE_OFF = 'Not counted: say count me again to send the weekly count (a random code, new each week, and my version) and where an update failed if one fails here.'
+export const COUNT_NOTE_SETTING_OFF = 'Not counted: the weekly count and failed-update notes are switched off on this Mac by a setting.'
 
 export type CountState = {
   off?: boolean

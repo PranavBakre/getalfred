@@ -70,7 +70,8 @@ SANDBOX_VAR=${UPNAME}_SANDBOX
 REL_VAR=${UPNAME}_RELEASES                                  # dir:PATH = releases from a folder (tests)
 RELEASES=${(P)REL_VAR}
 BROWSER_VAR=${UPNAME}_BROWSER                               # headless (default) | window | off
-SELFTEST_VAR=${UPNAME}_SELFTEST_CMD                         # tests only: a quick stand-in for the full self-test
+SELFTEST_VAR=${UPNAME}_SELFTEST_CMD                         # tests only: a quick stand-in for the start check
+PROBLEM_VAR=${UPNAME}_PROBLEM_URL                           # tests only, in a sandbox: file:PATH, where a problem report is written
 WAIT_VAR=${UPNAME}_UPDATE_WAIT                              # tests only: "MAX EVERY" seconds an update waits for a free moment
 PREPARE_VAR=${UPNAME}_PREPARE_CMD                           # tests only: instead of npm ci (no download in a test)
 ACCEPT_VAR=${UPNAME}_ACCEPT_PROMPTS_OFF                      # no terminal: 1 = the person said yes to permission prompts off
@@ -535,6 +536,7 @@ cmd_install() {
       "  ${D}·${R} What it reads goes to Claude. Nothing goes to anyone without your yes."
       "  ${D}·${R} Exceptions: a short line to the Alfred team when it can't do something."
       "  ${D}·${R} And a weekly count: a random code, new each week, and Alfred's version."
+      "  ${D}·${R} And if an update fails: where it failed, never anything of yours."
       ""
     )
     local keys="Press Enter to set it up · Esc to leave"
@@ -1165,22 +1167,48 @@ unpack_release() {  # unpack_release TARBALL VERSION -> $APP/versions/VERSION (c
   shasum -a 256 $tar | cut -d' ' -f1 > $APP/versions/$v/.release-sha256
 }
 
-# The new version runs its own tests (a stand-in WhatsApp, nothing real touched) before anything switches.
-selftest_version() {
-  local dir=$1
-  if [[ -n ${(P)SELFTEST_VAR} ]]; then (cd $dir && eval ${(P)SELFTEST_VAR}) >$APP/logs/selftest-${dir:t}.log 2>&1; return; fi
-  # at most 15 minutes; never the "install developer tools" pop-up (the helper's build tests need a compiler)
-  # Without Apple's tools, an invalid DEVELOPER_DIR makes git, cc and python3 fail at once instead of opening Apple's window
-  local nocc= devdir=; xcode-select -p >/dev/null 2>&1 || { nocc=1; devdir=/nonexistent }
+# Before anything switches, the new version must start on this Mac: its command parses and all its code loads with this
+# Mac's node (scripts/start-check.ts), in seconds. Not the full tests any more (owner, 17 Dec 2026: "Each Mac runs these
+# tests before they accept an update, don't you think that's a little too much?"): they run before a release goes out,
+# and twice a test failing for its own reasons (a time zone, a frozen date) stopped every Mac from updating. What only
+# shows once it runs is checked right after the switch (activate), which goes back by itself, and either way a failure
+# is told to the Alfred team (problem, below) so the next release fixes it.
+start_check() {  # start_check DIR -> 0; 1 = it doesn't start here; 3 = its own updater doesn't work here
+  local dir=$1 out=$APP/logs/start-check-${1:t}.log
+  if [[ -n ${(P)SELFTEST_VAR} ]]; then (cd $dir && eval ${(P)SELFTEST_VAR}) >$out 2>&1; return; fi
+  # never the "install developer tools" pop-up: without Apple's tools, an invalid DEVELOPER_DIR makes git, cc and
+  # python3 fail at once instead of opening Apple's window
+  local devdir=; xcode-select -p >/dev/null 2>&1 || devdir=/nonexistent
+  /bin/zsh -n $dir/bin/cli >$out 2>&1 || return 1   # /bin/zsh: the one launchd runs it with (PATH may have Homebrew's)
   (cd $dir || exit 1
     [[ -n $devdir ]] && export DEVELOPER_DIR=$devdir
-    CLAUDE_WA_NO_CONFIG=1 CLAUDE_WA_NO_CC=$nocc PATH=${NODE:h}:/usr/bin:/bin:/usr/sbin:/sbin \
-    $NODE --test --test-concurrency=1 --test-timeout=600000 'test/**/*.test.ts') >$APP/logs/selftest-${dir:t}.log 2>&1 &
+    CLAUDE_WA_NO_CONFIG=1 PATH=${NODE:h}:/usr/bin:/bin:/usr/sbin:/sbin $NODE scripts/start-check.ts || exit 1
+    # Its own updater, on this Mac (fresh review, 17 Dec 2026): a release whose updater breaks here (like the older
+    # macOS's plutil this month) would be switched to and could then never update again, nor tell us. "update --check"
+    # asks for the newest release and changes nothing; it must name its own version. Its words are a contract with
+    # every older updater (and src/lib/upkeep.ts): offline | newest V | newer V | skipped V.
+    local said v=${dir:t}; said=$(/bin/zsh bin/cli update --check 2>&1) || { print -r -- "update --check failed: $said"; exit 3 }
+    said=${said##*$'\n'}; print -r -- "update --check: $said"
+    [[ $said == offline || $said == "newest $v" || ( $said == (newer|skipped)' '* && ${said#* } != $v ) ]] || exit 3
+  ) >>$out 2>&1 &
   local pid=$! i
-  for (( i = 0; i < 900; i++ )); do kill -0 $pid 2>/dev/null || break; sleep 1; done
-  kill -0 $pid 2>/dev/null && { kill $pid; log "self-test of ${dir:t} ran over 15 minutes"; return 1 }
+  for (( i = 0; i < 180; i++ )); do kill -0 $pid 2>/dev/null || break; sleep 0.5; done
+  kill -0 $pid 2>/dev/null && { kill $pid; log "the start check of ${dir:t} ran over 90 seconds"; return 1 }
   wait $pid
 }
+
+# Tell the Alfred team that an update failed here (src/lib/problem-report.ts says what goes: the step, the versions,
+# macOS, chip and node, and the error's kind, code and place in Alfred's code; never its words). Owner, 17 Dec 2026: "if
+# something breaks, then they should tell us, and we can auto fix it". Off with the weekly count. Only a real install
+# sends: a sandbox has an address only when its test gives one (a file).
+problem() {  # problem STEP FROM TO VERSION-FOLDER LOG[@FROM[-TO]]...
+  local url= script=$ROOT/scripts/problem-report.ts
+  if [[ -n ${(P)SANDBOX_VAR} ]]; then url=${(P)PROBLEM_VAR}; else url=$(jval problemReports $ROOT/product.json); fi
+  [[ -n $url && -f $script ]] || return 0
+  if [[ $NO_COUNT == 1 || $CLAUDE_WA_NO_COUNT == 1 || $DO_NOT_TRACK == 1 ]]; then log "problem report: not sent (off by a setting)"; return 0; fi
+  $NODE $script --url $url --state $STATE --step $1 --from $2 --to $3 --root $4 ${${@[5,-1]}/#/--log=} >>$LOG 2>&1
+}
+logpos() { stat -f %z $1 2>/dev/null || print 0 }   # where a log ends now: a report reads only what came after
 
 activate() {  # activate VERSION [1 = the services ran before: always start them] -> current, settings, services; health checked
   local v=$1 force=${2:-0}
@@ -1199,7 +1227,8 @@ activate() {  # activate VERSION [1 = the services ran before: always start them
   [[ -e $APP/current ]] && [[ ${$(readlink $APP/current):t} != $v ]] && ln -sfn $(readlink $APP/current) $APP/previous
   link_config $APP/versions/$v
   ln -sfn versions/$v $APP/current
-  write_config || return 1
+  # ACT_STEP: which check failed, for the problem report (cmd_update)
+  ACT_STEP=services; write_config || return 1
   # the command stays where setup put it (an update runs with launchd's PATH, which is not the person's)
   local cl=$(readf $APP/command-link)
   [[ $cl == npm:* || ( -n $cl && -L $cl && $(readlink $cl) == $APP/* ) ]] || link_command >/dev/null
@@ -1207,13 +1236,18 @@ activate() {  # activate VERSION [1 = the services ran before: always start them
     load_service $LABEL_PREFIX.bridge && load_service $LABEL_PREFIX.session || return 1
     load_service $LABEL_PREFIX.people || log "the people notes job did not load"   # an update from a version without it loads it here
     [[ -f $APP/versions/$v/scripts/browser.ts ]] && browser_service
+    ACT_STEP=bridge
     local i; for i in {1..40}; do bridge_get /ping >/dev/null && break; sleep 1; done
     bridge_get /ping >/dev/null || { log "after switching to $v the bridge does not answer"; return 1 }
     # the bridge stays up (not a crash loop started by launchd)
+    ACT_STEP=stayed
     sleep 5; bridge_get /ping >/dev/null || { log "after switching to $v the bridge stopped answering"; return 1 }
   fi
   update_plist >/dev/null
-  CLAUDE_WA_CONFIG=$CONF $NODE $APP/current/scripts/features.ts list >/dev/null 2>&1 || { log "after switching to $v its settings do not read"; return 1 }
+  ACT_STEP=settings
+  local err; err=$(CLAUDE_WA_CONFIG=$CONF $NODE $APP/current/scripts/features.ts list 2>&1 >/dev/null) \
+    || { log "after switching to $v its settings do not read"; [[ -d $APP/logs ]] && print -r -- "$err" >>$LOG; return 1 }
+  ACT_STEP=
   return 0
 }
 
@@ -1323,10 +1357,17 @@ cmd_update() {
       result "could not get $v; still on $cur"
       log "update: could not get $v; still on $cur"; [[ $1 == --auto ]] || say "Could not get $v; still on $cur (see $LOG)."; return 1
     fi
-    if ! prepare_version $APP/versions/$v || ! { selftest_version $APP/versions/$v || selftest_version $APP/versions/$v }; then
+    local why= wlog=$LOG@$(logpos $LOG) rc
+    if ! prepare_version $APP/versions/$v; then why=parts
+    else
+      start_check $APP/versions/$v; rc=$?
+      (( rc )) && { wlog=$APP/logs/start-check-$v.log; (( rc == 3 )) && why=updater || why=start }
+    fi
+    if [[ -n $why ]]; then
+      log "update: $v failed its checks here ($why); not switched, still on $cur"
+      problem $why $cur $v $APP/versions/$v $wlog
       mark_bad $v; rm -rf $APP/versions/$v
       result "$v failed its checks and was not installed; still on $cur"
-      log "update: $v failed its own tests (logs/selftest-$v.log); not switched, still on $cur"
       [[ $1 == --auto ]] || say "$v failed its checks, so nothing changed: still on $cur."
       return 1
     fi
@@ -1350,12 +1391,17 @@ cmd_update() {
   fi
   local prev_before=$(readlink $APP/previous 2>/dev/null) had=0
   loaded $LABEL_PREFIX.bridge && had=1
+  local blog=$STATE/bridge.log@$(logpos $STATE/bridge.log) ulog=$LOG@$(logpos $LOG)
+  ACT_STEP=
   if ! activate $v $had; then
-    log "update: $v did not run after switching; going back to $cur"
+    # what the new version wrote ends here: going back writes the old one's lines to the same logs (fresh review)
+    local step=${ACT_STEP:-services} bend=$(logpos $STATE/bridge.log) uend=$(logpos $LOG)
+    log "update: $v did not run after switching ($step); going back to $cur"
     mark_bad $v
     activate $cur $had || log "update: going back to $cur failed too"
     [[ -n $prev_before ]] && ln -sfn $prev_before $APP/previous || rm -f $APP/previous
     rm -f $APP/versions/$v/.tested
+    problem $step $cur $v $APP/versions/$v $blog-$bend $ulog-$uend
     result "$v failed after switching and was rolled back to $cur"
     [[ $1 == --auto ]] || say "$v did not run here, so it went back to $cur by itself."
     return 1

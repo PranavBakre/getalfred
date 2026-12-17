@@ -8,5 +8,6 @@
   "setup": "https://udayan.co/alfred/setup",
   "source": "https://github.com/udayanwalvekar/getalfred",
   "gapReports": "https://alfred-gaps.vercel.app/api/gap",
-  "liveCount": "https://alfred-gaps.vercel.app/api/alive"
+  "liveCount": "https://alfred-gaps.vercel.app/api/alive",
+  "problemReports": "https://alfred-gaps.vercel.app/api/problem"
 }

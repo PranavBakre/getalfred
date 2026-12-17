@@ -25,7 +25,9 @@ function rig(o: Partial<ConstructorParameters<typeof WarmHaiku>[0]> = {}, auto =
   const spawns: { cmd: string; args: string[]; env: NodeJS.ProcessEnv }[] = []
   let token: string | null = 'TOKEN-A'
   const warm = new WarmHaiku({
-    token: () => token, systemPrompt: 'SYS', timeoutMs: 80,
+    // a fake answers at once; only the tests about a timeout use a short one (17 Dec 2026: 80 ms failed the release
+    // check on a busy Mac, and Macs on 0.11.1 and older still run every test before they take an update)
+    token: () => token, systemPrompt: 'SYS', timeoutMs: 2000,
     spawn: (cmd, args, opts) => {
       const c = new FakeChild()
       if (auto) c.onWrite = q => setImmediate(() => c.answer(`re:${q}`))
@@ -80,7 +82,7 @@ test('warm: a new account or an old process = a new process', async () => {
 })
 
 test('warm: a timeout or a crash gives no answer and the process is never reused', async () => {
-  const r = rig({}, false) // never answers by itself
+  const r = rig({ timeoutMs: 80 }, false) // never answers by itself
   assert.equal(await r.warm.ask('a'), null)
   assert.equal(r.children[0]!.killed, true)
   const p = r.warm.ask('b')
@@ -130,7 +132,7 @@ test('warm: a process started ahead of time is asked its first question at once;
 })
 
 test('warm: a primer that fails does not start another process at once (a broken login must not spin)', async () => {
-  const r = rig({ prime: () => 'PRIMER' }, false)
+  const r = rig({ prime: () => 'PRIMER', timeoutMs: 80 }, false)
   r.warm.prewarm()
   await tick(150) // past the 80 ms timeout: no answer to the primer
   assert.equal(r.children.length, 1, 'no new process right away')

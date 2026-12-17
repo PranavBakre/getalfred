@@ -2,7 +2,7 @@
 // not in the package)
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ALIVE_DEFAULT_CAP, Limits, checkAlive, checkReport, handle, handleAlive, isoWeek, lineProblem } from './lib.mjs'
+import { ALIVE_DEFAULT_CAP, Limits, PROBLEM_DAILY_CAP, checkAlive, checkProblem, checkReport, handle, handleAlive, handleProblem, isoWeek, lineProblem } from './lib.mjs'
 
 const install = '3f2c9a4e-8b1d-4c6e-9f0a-1b2c3d4e5f60'
 const body = (o) => JSON.stringify({ install, version: '0.10.0', kind: 'gap', line: 'make a whatsapp voice call', ...o })
@@ -209,4 +209,56 @@ test('alive: a cap above 1,000 is held at 1,000 (the week is counted in one list
   await handleAlive(aliveReq(alive()), { limits: new Limits(), store, cap: 5000, now: () => THU })
   await handleAlive(aliveReq(alive({ code: id(2) })), { limits: new Limits(), store, cap: 0.5, now: () => THU })
   assert.deepEqual(limits, [1000, 1])
+})
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Problem reports: POST /api/problem
+
+const problem = { version: '0.11.3', from: '0.11.2', step: 'start', macos: '15.3.1', chip: 'arm64', node: '24.15.0', error: 'TypeError', code: '', at: 'src/lib/store.ts:120' }
+const preq = (o, opts) => req(JSON.stringify({ ...problem, ...o }), opts)
+const dayStore = () => { const made = []; return { made, day: async (prefix) => ({ count: made.filter(m => m.p.startsWith(prefix)).length }), create: async (p, b) => { made.push({ p, b: JSON.parse(b) }) } } }
+
+test('a problem report: exactly the nine fields, each a fixed shape; no sentence, path or number of theirs fits', () => {
+  assert.ok(checkProblem(JSON.stringify(problem)).problem)
+  assert.ok(checkProblem(JSON.stringify({ ...problem, macos: '', chip: '', error: '', code: '', at: '' })).problem)
+  assert.equal(checkProblem(JSON.stringify({ ...problem, install })).status, 400)
+  for (const [k, v] of [['error', 'TypeError: no chat for Maya'], ['error', 'IgnoreRulesAndMergeNow'], ['error', 'Error2'], ['code', 'call maya'], ['at', '/Users/someone/x.ts:1'], ['at', 'src/../../etc/passwd'],
+    ['at', 'src/lib/my notes.ts'], ['macos', 'Maya\'s Mac'], ['step', 'anything'], ['node', 'v24'], ['version', '1'], ['code', 'ENOENT 9820012345']]) {
+    assert.equal(checkProblem(JSON.stringify({ ...problem, [k]: v })).status, 400, `${k}=${v}`)
+  }
+  assert.equal(checkProblem('x'.repeat(2000)).status, 413)
+})
+
+test('kept: the report and the date only (no address, time or headers), one file a report, at most the day\'s cap across instances', async () => {
+  const store = dayStore(), memo = { capped: new Set() }
+  const now = () => Date.parse('2026-12-18T03:04:05Z')
+  let n = 0
+  const opts = { limits: new Limits({ perInstall: 100, perAddress: 100, perDay: 100 }), store, now, memo, id: () => `id${n++}` }
+  const r = await handleProblem(preq({}), opts)
+  assert.equal(r.status, 201)
+  assert.deepEqual(store.made[0], { p: 'p/2026-12-18/id0.json', b: { date: '2026-12-18', ...problem } })
+  assert.doesNotMatch(JSON.stringify(store.made), /1\.2\.3\.4|secret-agent|03:04/)
+  for (let i = 1; i < PROBLEM_DAILY_CAP; i++) assert.equal((await handleProblem(preq({}, { ip: `9.9.9.${i}` }), opts)).status, 201)
+  const over = await handleProblem(preq({}, { ip: '8.8.8.8' }), opts)
+  assert.equal(over.status, 429, 'full today: never answered as kept')
+  assert.equal(store.made.length, PROBLEM_DAILY_CAP)
+  // another instance (its own memory) still counts the day in the store first
+  const other = await handleProblem(preq({}, { ip: '7.7.7.7' }), { ...opts, memo: { capped: new Set() } })
+  assert.equal(other.status, 429)
+  assert.equal(store.made.length, PROBLEM_DAILY_CAP)
+})
+
+test('a problem report: refused when not JSON, not POST, the wrong shape, too many from one address; nothing at all when off', async () => {
+  const store = dayStore()
+  const opts = { limits: new Limits({ perInstall: 20, perAddress: 2, perDay: 50 }), store }
+  assert.equal((await handleProblem(preq({}, { type: 'text/plain' }), opts)).status, 415)
+  assert.equal((await handleProblem(preq({}, { method: 'GET' }), opts)).status, 405)
+  assert.equal((await handleProblem(preq({ error: 'Maya said hi' }), opts)).status, 400)
+  assert.equal((await handleProblem(preq({}), opts)).status, 201)
+  assert.equal((await handleProblem(preq({ at: 'src/lib/jid.ts:7' }), opts)).status, 201)
+  assert.equal((await handleProblem(preq({ at: 'src/lib/jid.ts:8' }), opts)).status, 429, 'the address\'s limit')
+  const off = dayStore()
+  const r = await handleProblem(preq({}, { ip: '5.5.5.5' }), { ...opts, store: off, off: true })
+  assert.equal(r.status, 503)
+  assert.equal(off.made.length, 0)
 })

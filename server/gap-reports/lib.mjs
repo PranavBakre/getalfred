@@ -207,3 +207,77 @@ export async function handleAlive(request, { limits, store, now = () => Date.now
   }
   return Response.json({ ok: true, stored: true }, { status: 201 })
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Problem reports (POST /api/problem): an update failed on some Mac (17 Dec 2026). The owner: "Each Mac runs these tests
+// before they accept an update, don't you think that's a little too much? And if something breaks, then they should
+// tell us, and we can auto fix it." Alfred no longer runs its full tests on each Mac; this is how a release that won't
+// start or run somewhere reaches us. Alfred's side: src/lib/problem-report.ts (the same shapes; its test checks both).
+//
+// A report is exactly { version, from, step, macos, chip, node, error, code, at }: versions, where the update failed (a
+// fixed word), macOS/chip/node versions, and the error's kind, code and place in Alfred's code as names only, never its
+// words. No install id. Kept: those and the date, one private file each (p/<date>/<random>.json), deleted by Blob
+// itself after PROBLEM_TTL_DAYS (the owner's Mac copies them and deletes them sooner). No address, time or headers.
+// At most PROBLEM_DAILY_CAP kept a day across instances (the day's files are counted in the store first, as the weekly
+// count does). A kept report costs 3 of the free Blob plan's 2,000 advanced operations a month (the count, the file, its
+// expiry), shared with the gap reports and the weekly count (up to ~1,300): 4 a day is at most ~370 (fresh review,
+// 17 Dec 2026: 10 could turn the whole store off). Reports carry no install id, so made-up ones can fill a day; the
+// fixer acts only on a failure it reproduces in the released code. Past the cap: 429, never "kept". PROBLEM_OFF=1
+// turns it off.
+
+export const PROBLEM_KEYS = ['version', 'from', 'step', 'macos', 'chip', 'node', 'error', 'code', 'at']
+export const PROBLEM_STEPS = ['parts', 'start', 'updater', 'services', 'bridge', 'stayed', 'settings']
+export const PROBLEM_TTL_DAYS = 30
+export const PROBLEM_DAILY_CAP = 4
+const PROBLEM_SHAPES = {
+  version: VERSION,
+  from: VERSION,
+  step: new RegExp(`^(?:${PROBLEM_STEPS.join('|')})$`),
+  macos: /^(?:\d{1,2}(?:\.\d{1,2}){0,2})?$/,
+  chip: /^(?:arm64|x64)?$/,
+  node: /^\d{1,3}\.\d{1,3}\.\d{1,3}$/,
+  error: /^(?:(?:[A-Z][A-Za-z0-9]{0,30})?(?:Error|Exception)|npm|zsh)?$/,
+  code: /^(?:[A-Z][A-Z0-9_]{1,39})?$/,
+  at: /^(?:(?:src|scripts|bin)(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,60}){1,4}(?::\d{1,6})?)?$/,
+}
+
+/** { problem } when the body is exactly the nine fields in their shapes, or { status, error }. */
+export function checkProblem(text) {
+  if (typeof text !== 'string' || text.length > MAX_BODY) return { status: 413, error: 'too big' }
+  let j
+  try { j = JSON.parse(text) } catch { return { status: 400, error: 'not JSON' } }
+  if (!j || typeof j !== 'object' || Array.isArray(j)) return { status: 400, error: 'not an object' }
+  if (Object.keys(j).sort().join(',') !== [...PROBLEM_KEYS].sort().join(',')) return { status: 400, error: `expected exactly ${PROBLEM_KEYS.join(', ')}` }
+  for (const k of PROBLEM_KEYS) {
+    if (typeof j[k] !== 'string' || !PROBLEM_SHAPES[k].test(j[k])) return { status: 400, error: `${k} is not the expected shape` }
+  }
+  return { problem: Object.fromEntries(PROBLEM_KEYS.map(k => [k, j[k]])) }
+}
+
+/**
+ * The whole request. store: day(prefix, limit) -> { count } (the day's files, at most limit), create(path, body).
+ * memo: this instance's memory of capped days. off: the owner's switch (PROBLEM_OFF=1): nothing read or stored.
+ */
+export async function handleProblem(request, { limits, store, now = () => Date.now(), cap: wanted = PROBLEM_DAILY_CAP, memo = { capped: new Set() }, off = false, id = () => crypto.randomUUID().slice(0, 12) }) {
+  const cap = Math.max(1, Math.min(1000, Math.floor(wanted)))
+  if (request.method !== 'POST') return Response.json({ error: 'POST only' }, { status: 405 })
+  if (!/^application\/json\b/i.test(request.headers.get('content-type') ?? '')) return Response.json({ error: 'send JSON' }, { status: 415 })
+  if (Number(request.headers.get('content-length') ?? 0) > MAX_BODY) return Response.json({ error: 'too big' }, { status: 413 })
+  const r = checkProblem(await readCapped(request, MAX_BODY))
+  if (!r.problem) return Response.json({ error: r.error }, { status: r.status })
+  if (off) return Response.json({ error: 'off' }, { status: 503 })
+  const address = (request.headers.get('x-forwarded-for') ?? '').split(',')[0].trim() || 'unknown'
+  const p = r.problem
+  if (!limits.take(`${p.version} ${p.step} ${p.error} ${p.code} ${p.at}`, address)) return Response.json({ error: 'too many today' }, { status: 429 })
+  const date = new Date(now()).toISOString().slice(0, 10)
+  if (memo.capped.has(date)) return Response.json({ error: 'full today' }, { status: 429 })
+  let have
+  try { have = await store.day(`p/${date}/`, cap) } catch { return Response.json({ error: 'could not count right now' }, { status: 503 }) }
+  if (have.count >= cap) { memo.capped.add(date); return Response.json({ error: 'full today' }, { status: 429 }) }
+  try {
+    await store.create(`p/${date}/${id()}.json`, JSON.stringify({ date, ...p }))
+  } catch {
+    return Response.json({ error: 'could not keep it right now' }, { status: 503 })
+  }
+  return Response.json({ ok: true, stored: true }, { status: 201 })
+}

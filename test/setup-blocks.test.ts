@@ -495,9 +495,9 @@ test('FR-4/SB-7/FR-5/FR-6/FR-8/FR-10/FR-11/FB-1/FB-3/SB-3/SB-6: what SETUP.md te
   assert.ok(!/old chats and some everyday jobs wait for them/.test(page))
   assert.ok(!readFileSync(join(REPO, 'bin/cli'), 'utf8').includes('"Install Apple\'s command line tools?"'), 'the installer does not offer them')
   assert.ok(!readFileSync(join(REPO, 'home/claude-skill.md'), 'utf8').includes("and Apple's command line tools if they are"))
-  // and nothing opens Apple's install window behind her back: the update's self-test, the helper's fallback build, old chats
+  // and nothing opens Apple's install window behind her back: the update's start check, the helper's fallback build, old chats
   const cli = readFileSync(join(REPO, 'bin/cli'), 'utf8')
-  assert.match(cli, /xcode-select -p >\/dev\/null 2>&1 \|\| \{ nocc=1; devdir=\/nonexistent \}[\s\S]{0,120}export DEVELOPER_DIR=\$devdir/, 'self-test: an invalid DEVELOPER_DIR')
+  assert.match(cli, /xcode-select -p >\/dev\/null 2>&1 \|\| devdir=\/nonexistent[\s\S]{0,200}export DEVELOPER_DIR=\$devdir/, 'start check: an invalid DEVELOPER_DIR')
   const hs = cli.slice(cli.indexOf('history_setup() {'), cli.indexOf('\n}\n', cli.indexOf('history_setup() {')))
   assert.ok(hs.length > 200 && !hs.includes('xcode-select --install'), 'old chats never start Apple\'s installer')
   assert.match(readFileSync(join(REPO, 'scripts/history-helper.sh'), 'utf8'), /compile\(\) \{\n.*\n  \/usr\/bin\/xcode-select -p >\/dev\/null 2>&1 \|\| \{/, 'no cc without the tools')

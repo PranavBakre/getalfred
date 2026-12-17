@@ -27,3 +27,19 @@ No address, time or request headers. The same code again stores nothing new. A w
 raise it only on a paid plan) holds across server instances, because the week's files are counted in the store before a new one is kept; past it
 nothing more is stored that week and the week is marked capped. `ALIVE_OFF=1` turns the endpoint off (nothing read or
 stored). The owner's Mac counts the weeks and keeps totals only (`~/Handbooks/alfred-gap-reports/live-count.mjs`).
+
+## Problem reports: POST /api/problem
+
+When an update fails on someone's Mac (its packages don't install, it doesn't start, its own updater doesn't work there,
+or it doesn't run after the switch and goes back by itself), Alfred sends exactly `{ version, from, step, macos, chip, node, error, code, at }`: the two
+versions, which step failed (a fixed word), the macOS, chip and node versions, and the error's name, code and place in
+Alfred's own code (like `TypeError`, `ERR_MODULE_NOT_FOUND`, `src/lib/store.ts:120`). Never the error's words, nothing
+of yours, no install id. Each field has a fixed shape, checked on the Mac and again here (`checkProblem`), so no
+sentence, name, number or path of yours fits. "stop counting me" turns it off.
+
+Kept: the report and the date, one private file each (`p/<date>/<id>.json`), deleted by Blob itself after 30 days; the
+owner's Mac copies them sooner and deletes them here. At most `PROBLEM_DAILY_CAP` (4) a day across server instances
+(counted in the store first, as for the weekly count), and 2 a day from one address in an instance: a kept report costs 3 of
+the free Blob plan's 2,000 operations a month, shared with the gap reports and the weekly count, so raise it only on a
+paid plan. Past the cap the answer is 429 (never "kept"). Anyone can post one, so the owner's fixer acts only on a failure
+it reproduces in the released code. `PROBLEM_OFF=1` turns the endpoint off (503).

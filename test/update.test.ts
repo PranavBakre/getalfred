@@ -1,15 +1,18 @@
 // Stories for updates and removal, run against the real command (bin/cli) in a throwaway folder that plays a
 // person's Mac: releases come from a folder instead of GitHub, the services are never loaded, and the command's
 // sandbox guard is on (it refuses to run unless everything points inside the throwaway folder).
-//  - a newer release is tested before anything switches, then becomes the one in use; he hears once what's new
-//  - a release that fails its own tests is never switched to, and is skipped from then on
-//  - a release that breaks after switching goes back by itself
+//  - a newer release is checked before anything switches (a quick start check, not the full tests: owner, 17 Dec 2026,
+//    "Each Mac runs these tests before they accept an update, don't you think that's a little too much?"), then becomes
+//    the one in use; he hears once what's new
+//  - a release that doesn't start here is never switched to, is skipped from then on, and the Alfred team hears once
+//  - a release that breaks after switching goes back by itself, and the Alfred team hears once
+//  - a problem report carries the error's kind and place in Alfred's code only, and is off with the weekly count
 //  - rollback, and uninstall (services, the command, the folder)
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { readProduct } from '../src/lib/product.ts'
 import { tmp } from './helpers.ts'
@@ -61,7 +64,7 @@ function setUp(v = '0.1.0', change?: (root: string) => void) {
   return { sb, home, app, rel, env, run, releases, now, istate }
 }
 
-test('a newer release: tested before it switches, then in use; the one before is kept for rollback, and he hears once what is new', () => {
+test('a newer release: checked before it switches, then in use; the one before is kept for rollback, and he hears once what is new', () => {
   const m = setUp('0.1.0')
   makeRelease(m.rel, '0.1.1'); m.releases('0.1.0', '0.1.1')
   const r = m.run('update')
@@ -116,7 +119,7 @@ test('every part is on for a new install (0.6.0); an install from before 0.6.1 g
   assert.doesNotMatch(list.stdout, /^ {2}off/m, 'every part on: ' + list.stdout)
 })
 
-test('a release whose own tests fail is never switched to, and updates skip it from then on', () => {
+test('a release whose start check fails (stand-in) is never switched to, and updates skip it from then on', () => {
   const m = setUp('0.1.0')
   makeRelease(m.rel, '0.1.3', root => writeFileSync(join(root, 'FAIL_SELFTEST'), 'x')); m.releases('0.1.3')
   const r = m.run('update')
@@ -132,17 +135,136 @@ test('a release that breaks after switching goes back by itself, and the rollbac
   const m = setUp('0.1.0')
   makeRelease(m.rel, '0.1.1'); m.releases('0.1.1')
   assert.equal(m.run('update').status, 0)
-  // 0.1.2 passes its tests but can't read its own settings once it is the one in use
+  // 0.1.2 starts, but can't read its own settings once it is the one in use
   makeRelease(m.rel, '0.1.2', root => writeFileSync(join(root, 'scripts', 'features.ts'), 'throw new Error("broken release")\n')); m.releases('0.1.1', '0.1.2')
+  const reports = join(m.sb, 'problem-reports.jsonl')
+  m.env[`${UP}_PROBLEM_URL`] = `file:${reports}`
   const r = m.run('update')
   assert.equal(r.status, 1)
   assert.match(r.stdout, /0\.1\.2 did not run here, so it went back to 0\.1\.1 by itself/)
   assert.equal(m.now(), '0.1.1')
   assert.equal(readlinkSync(join(m.app, 'previous')).split('/').pop(), '0.1.0', 'the version before is still the good one')
   assert.equal(m.istate().bad_versions, '0.1.2')
+  // the Alfred team hears which check failed and where in Alfred's code, once
+  const sent = readFileSync(reports, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+  assert.equal(sent.length, 1, readFileSync(join(m.app, 'logs', `${P.name}.log`), 'utf8'))
+  assert.deepEqual({ ...sent[0], macos: '', chip: '', node: '' }, { version: '0.1.2', from: '0.1.1', step: 'settings', macos: '', chip: '', node: '', error: 'Error', code: '', at: 'scripts/features.ts:1' })
   const back = m.run('rollback')
   assert.match(back.stdout, /Went back: 0\.1\.1 -> 0\.1\.0/)
   assert.equal(m.now(), '0.1.0')
+})
+
+test('the full tests no longer run on each Mac: a release whose tests would fail here still switches, after its start check', () => {
+  const m = setUp('0.1.0')
+  delete m.env[`${UP}_SELFTEST_CMD`] // the real start check
+  makeRelease(m.rel, '0.1.1', root => writeFileSync(join(root, 'test', 'zz-fails-here.test.ts'),
+    "import { test } from 'node:test'\ntest('fails on this Mac only', () => { throw new Error('a test failing for its own reasons') })\n"))
+  m.releases('0.1.1')
+  const r = m.run('update')
+  assert.equal(r.status, 0, r.stdout + r.stderr)
+  assert.equal(m.now(), '0.1.1')
+  const check = readFileSync(join(m.app, 'logs', 'start-check-0.1.1.log'), 'utf8')
+  assert.match(check, /^ok: \d+ files load$/m, check)
+  assert.match(check, /^update --check: newest 0\.1\.1$/m, 'its own updater ran here')
+  assert.doesNotMatch(check, /fails on this Mac only|ℹ tests/, 'no test ran')
+})
+
+test('a release whose own updater does not work on this Mac is never switched to (it could never update again, nor tell us), and the Alfred team hears which step', () => {
+  const m = setUp('0.1.0')
+  delete m.env[`${UP}_SELFTEST_CMD`] // the real start check
+  const reports = join(m.sb, 'problem-reports.jsonl')
+  m.env[`${UP}_PROBLEM_URL`] = `file:${reports}`
+  // the way the older macOS's plutil broke 0.10.0's updater: every setting it reads comes back empty here
+  makeRelease(m.rel, '0.1.3', root => {
+    const f = join(root, 'bin', 'cli')
+    const text = readFileSync(f, 'utf8')
+    const line = '  v=$($PLUTIL -extract $1 raw -o - $2 2>/dev/null) || return 1'
+    assert.ok(text.includes(line))
+    writeFileSync(f, text.replace(line, '  return 1   # stands in for a tool that misbehaves on this macOS'))
+  })
+  m.releases('0.1.3')
+  const r = m.run('update')
+  assert.equal(r.status, 1, r.stdout + r.stderr)
+  assert.match(r.stdout, /0\.1\.3 failed its checks, so nothing changed: still on 0\.1\.0/)
+  assert.equal(m.now(), '0.1.0')
+  assert.equal(m.istate().bad_versions, '0.1.3')
+  const check = readFileSync(join(m.app, 'logs', 'start-check-0.1.3.log'), 'utf8')
+  assert.match(check, /^ok: \d+ files load$/m, 'its code loads: only its updater is broken')
+  assert.match(check, /^update --check: newer 0\.1\.3$/m, 'it does not know its own version')
+  const sent = readFileSync(reports, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+  assert.deepEqual(sent.map(s => [s.version, s.from, s.step]), [['0.1.3', '0.1.0', 'updater']])
+  // and this Mac's own updater still works: the next good release goes in
+  makeRelease(m.rel, '0.1.4'); m.releases('0.1.3', '0.1.4')
+  assert.equal(m.run('update').status, 0)
+  assert.equal(m.now(), '0.1.4')
+})
+
+test('a release whose code does not load here is never switched to, is skipped from then on, and the Alfred team hears once: the kind of error and where, never its words', () => {
+  const m = setUp('0.1.0')
+  delete m.env[`${UP}_SELFTEST_CMD`] // the real start check
+  const reports = join(m.sb, 'problem-reports.jsonl')
+  m.env[`${UP}_PROBLEM_URL`] = `file:${reports}`
+  // a part that throws as it loads, with words that must never leave the Mac
+  let line = 0
+  makeRelease(m.rel, '0.1.3', root => {
+    const f = join(root, 'src', 'lib', 'jid.ts')
+    const text = readFileSync(f, 'utf8').replace(/\n*$/, '\n')
+    line = text.split('\n').length
+    writeFileSync(f, text + 'throw new TypeError("Maya Rao +1 555 0100 199 wrote: meet at 6")\n')
+  })
+  m.releases('0.1.3')
+  const r = m.run('update')
+  assert.equal(r.status, 1, r.stdout + r.stderr)
+  assert.match(r.stdout, /0\.1\.3 failed its checks, so nothing changed: still on 0\.1\.0/)
+  assert.equal(m.now(), '0.1.0')
+  assert.ok(!existsSync(join(m.app, 'versions', '0.1.3')))
+  assert.equal(m.istate().bad_versions, '0.1.3')
+  const lines = readFileSync(reports, 'utf8').trim().split('\n')
+  assert.equal(lines.length, 1)
+  const sent = JSON.parse(lines[0])
+  assert.deepEqual(Object.keys(sent), ['version', 'from', 'step', 'macos', 'chip', 'node', 'error', 'code', 'at'])
+  assert.deepEqual({ ...sent, macos: '', chip: '', node: '' }, { version: '0.1.3', from: '0.1.0', step: 'start', macos: '', chip: '', node: '', error: 'TypeError', code: '', at: `src/lib/jid.ts:${line}` })
+  assert.match(sent.macos, /^\d{1,2}(\.\d{1,2}){0,2}$/)
+  assert.match(sent.chip, /^(arm64|x64)$/)
+  assert.equal(sent.node, process.versions.node)
+  assert.doesNotMatch(lines[0], /Maya|Rao|555 0100|0199|meet|wrote|home|Users|sbx|"\//, 'no words, numbers or paths of hers')
+  // skipped from then on, and told once
+  assert.match(m.run('update').stdout, /0\.1\.3 failed its checks before; staying on 0\.1\.0/)
+  assert.equal(readFileSync(reports, 'utf8').trim().split('\n').length, 1)
+  // what went is in the update's own log, for anyone looking at this Mac
+  assert.match(readFileSync(join(m.app, 'logs', `${P.name}.log`), 'utf8'), /problem report: sent \{"version":"0\.1\.3","from":"0\.1\.0","step":"start"/)
+})
+
+test('a release whose packages do not install is not switched to, and the Alfred team hears the installer\'s code only', () => {
+  const m = setUp('0.1.0')
+  const reports = join(m.sb, 'problem-reports.jsonl')
+  m.env[`${UP}_PROBLEM_URL`] = `file:${reports}`
+  m.env[`${UP}_PREPARE_CMD`] = "print 'npm error code ENOTFOUND'; print 'npm error request to https://registry.npmjs.org/x failed for maya@example.com'; false"
+  makeRelease(m.rel, '0.1.3', root => rmSync(join(root, 'node_modules'))); m.releases('0.1.3')
+  const r = m.run('update')
+  assert.equal(r.status, 1, r.stdout + r.stderr)
+  assert.match(r.stdout, /0\.1\.3 failed its checks, so nothing changed: still on 0\.1\.0/)
+  const sent = readFileSync(reports, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+  assert.equal(sent.length, 1)
+  assert.deepEqual({ step: sent[0].step, error: sent[0].error, code: sent[0].code, at: sent[0].at }, { step: 'parts', error: 'npm', code: 'ENOTFOUND', at: '' })
+  assert.doesNotMatch(JSON.stringify(sent[0]), /maya|registry/)
+})
+
+test('problem reports are off with the weekly count ("stop counting me", or a setting), and a sandbox with no test address sends nothing', () => {
+  for (const off of ['stop counting me', 'a setting', 'no address'] as const) {
+    const m = setUp('0.1.0')
+    const reports = join(m.sb, 'problem-reports.jsonl')
+    if (off !== 'no address') m.env[`${UP}_PROBLEM_URL`] = `file:${reports}`
+    if (off === 'stop counting me') writeFileSync(join(m.app, 'state', 'weekly-count.json'), JSON.stringify({ off: true }))
+    if (off === 'a setting') m.env.CLAUDE_WA_NO_COUNT = '1'
+    makeRelease(m.rel, '0.1.3', root => writeFileSync(join(root, 'FAIL_SELFTEST'), 'x')); m.releases('0.1.3')
+    assert.equal(m.run('update').status, 1, off)
+    assert.ok(!existsSync(reports), `${off}: nothing written`)
+    const log = readFileSync(join(m.app, 'logs', `${P.name}.log`), 'utf8')
+    if (off === 'stop counting me') assert.match(log, /problem report: not sent \(off \(stop counting me\)\)/)
+    if (off === 'a setting') assert.match(log, /problem report: not sent \(off by a setting\)/)
+    if (off === 'no address') assert.doesNotMatch(log, /problem report/)
+  }
 })
 
 // An older macOS's plutil prints the error for a key that isn't there on standard output, as if it were the value.
