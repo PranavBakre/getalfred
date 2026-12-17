@@ -25,14 +25,28 @@ zmodload zsh/datetime 2>/dev/null
 SELF=${0:A}
 ROOT=${SELF:h:h}                                       # this version's folder
 ORIG_PATH=$PATH                                        # what this terminal had before setup added anything
-NAME=$(/usr/bin/plutil -extract name raw -o - $ROOT/product.json 2>/dev/null) || NAME=alfred
-TITLE=$(/usr/bin/plutil -extract title raw -o - $ROOT/product.json 2>/dev/null) || TITLE=$NAME
-REPO=$(/usr/bin/plutil -extract repo raw -o - $ROOT/product.json 2>/dev/null)
-NPM_PKG=$(/usr/bin/plutil -extract npm raw -o - $ROOT/product.json 2>/dev/null)   # the public npm package: npx installs it, updates come from it
+# One value from a JSON file ("-" = standard input). A key that isn't there gives nothing, with status 1.
+# On an older macOS, plutil prints "Could not extract value, error: ..." on standard output, as if it were the value, so
+# that text never counts as one: a Mac on an older macOS saved it as its list of skipped versions, its status line
+# showed it, and 0.10.0's own update tests failed there, so that Mac stayed on 0.8.2 (owner's report, 17 Dec 2026).
+PLUTIL=/usr/bin/plutil
+jval() {  # jval KEY FILE
+  local v
+  v=$($PLUTIL -extract $1 raw -o - $2 2>/dev/null) || return 1
+  [[ $v == *'Could not extract value'* ]] && return 1
+  print -r -- $v
+}
+# A whole file, or nothing (and status 1) when it is not there. zsh's own $(<file) prints "no such file or directory"
+# even with 2>/dev/null, and status showed that for state files a fresh install does not have yet (17 Dec 2026).
+readf() { [[ -r $1 ]] || return 1; print -r -- "$(<$1)" }
+NAME=$(jval name $ROOT/product.json) || NAME=alfred
+TITLE=$(jval title $ROOT/product.json) || TITLE=$NAME
+REPO=$(jval repo $ROOT/product.json)
+NPM_PKG=$(jval npm $ROOT/product.json)   # the public npm package: npx installs it, updates come from it
 RUN="npx $NPM_PKG"   # what people type, always (his words: "cant it work without them typing alfred"); the <name> command is an extra
-DEF_PORT=$(/usr/bin/plutil -extract port raw -o - $ROOT/product.json 2>/dev/null) || DEF_PORT=4517
-VERSION=$(/usr/bin/plutil -extract version raw -o - $ROOT/package.json 2>/dev/null) || VERSION=0.0.0
-FORMER=(${=$(/usr/bin/plutil -extract formerly raw -o - $ROOT/product.json 2>/dev/null)})   # names it had before (product.json)
+DEF_PORT=$(jval port $ROOT/product.json) || DEF_PORT=4517
+VERSION=$(jval version $ROOT/package.json) || VERSION=0.0.0
+FORMER=(${=$(jval formerly $ROOT/product.json)})   # names it had before (product.json)
 UPNAME=${(U)NAME//-/_}
 HOMEVAR=${UPNAME}_HOME
 APP=${(P)HOMEVAR:-$HOME/.$NAME}                        # <NAME>_HOME overrides (the sandbox uses it)
@@ -62,6 +76,7 @@ PREPARE_VAR=${UPNAME}_PREPARE_CMD                           # tests only: instea
 ACCEPT_VAR=${UPNAME}_ACCEPT_PROMPTS_OFF                      # no terminal: 1 = the person said yes to permission prompts off
 TOOLDIRS_VAR=${UPNAME}_TOOL_DIRS                            # tests only: where Homebrew and an administrator's tools are looked for
 TOOL_DIRS=(${=${(P)TOOLDIRS_VAR:-/opt/homebrew/bin /usr/local/bin}})
+PLUTIL_VAR=${UPNAME}_PLUTIL                                 # tests only, in a sandbox: a stand-in for an older macOS's plutil
 
 [[ -n ${(P)STANDIN_VAR} ]] && export CLAUDE_WA_STANDIN=1   # a stand-in WhatsApp for every process this starts
 [[ -L $APP/current ]] && mkdir -p $APP/logs 2>/dev/null       # an install of ours: its log folder (never made before the name check)
@@ -72,6 +87,7 @@ if [[ -n ${(P)SANDBOX_VAR} ]]; then
   SB=${(P)SANDBOX_VAR}
   [[ $APP == $SB/* && $HOME == $SB/* && $LABEL_PREFIX == *sbx* && $PORT != $DEF_PORT && $TMUXNAME == *sbx* && -n ${(P)STANDIN_VAR} && ( -z $CLAUDE_CONFIG_DIR || $CLAUDE_CONFIG_DIR == $SB/* ) ]] \
     || { print -u2 "$NAME: sandbox settings not loaded (APP, HOME, labels, port, tmux name, the Claude Code folder and the stand-in WhatsApp must all be the sandbox's); refusing"; exit 90 }
+  [[ -n ${(P)PLUTIL_VAR} ]] && PLUTIL=${(P)PLUTIL_VAR}
 fi
 
 # ------------------------------------------------------------------------------------------ the look
@@ -315,7 +331,7 @@ kit() { CLAUDE_WA_CONFIG=$CONF CLAUDE_WA_APP_DIR=$APP $NODE "$@" }          # ru
 auth_header() { [[ -r $STATE/token ]] && print -r -- "header = \"authorization: Bearer $(<$STATE/token)\"" }
 bridge_get() { auth_header | curl -fsS -m 5 -K - http://127.0.0.1:$PORT$1 2>/dev/null }
 loaded() { launchctl print $DOMAIN/$1 >/dev/null 2>&1 }
-istate_get() { [[ -r $ISTATE ]] && /usr/bin/plutil -extract $1 raw -o - $ISTATE 2>/dev/null }
+istate_get() { [[ -r $ISTATE ]] && jval $1 $ISTATE }
 istate_set() {  # istate_set key value [key value ...]   (a tiny JSON object, written whole)
   ${NODE:-$(find_node)} -e 'const fs=require("fs"),[p,...kv]=process.argv.slice(1);let j={};try{j=JSON.parse(fs.readFileSync(p,"utf8"))}catch{};for(let i=0;i+1<kv.length;i+=2)j[kv[i]]=kv[i+1];fs.writeFileSync(p+".tmp",JSON.stringify(j,null,1)+"\n");fs.renameSync(p+".tmp",p)' $ISTATE "$@"
 }
@@ -331,7 +347,7 @@ ours() { [[ $(readlink $1 2>/dev/null) == $APP/* || ${1:A} == $APP/* ]] || launc
 launcher() {
   local f=${1:A}
   [[ -f $f && $(/usr/bin/head -n 2 $f 2>/dev/null) == *'# This file is the npm launcher.'* ]] || return 1
-  [[ $(/usr/bin/plutil -extract name raw -o - ${f:h:h}/product.json 2>/dev/null) == $NAME ]]
+  [[ $(jval name ${f:h:h}/product.json) == $NAME ]]
 }
 foreign_command() {
   local p d
@@ -739,7 +755,7 @@ try_background_claude() {
 # setup asks for them now, while she is at the Mac: a read by the session's own tmux brings each window up.
 # Result: <state>/files.json ({"Desktop":"ok"|"denied"|"no answer",...}); the session reads it at its next start.
 FOLDERS=(Desktop Documents Downloads)
-files_ok() { local f; for f in $FOLDERS; do [[ $(<$STATE/files.json 2>/dev/null) == *"\"$f\":\"ok\""* ]] || return 1; done }
+files_ok() { local f; for f in $FOLDERS; do [[ $(readf $STATE/files.json) == *"\"$f\":\"ok\""* ]] || return 1; done }
 cmd_files() {
   load_conf
   local T=${TMUX_BIN:-tmux} i
@@ -900,7 +916,7 @@ open_whatsapp_switch() {  # on | off
 awake_switch() {  # on | off: keep this Mac awake while it is plugged in (the bridge holds it; no password)
   $NODE -e 'const fs=require("fs");const p=process.argv[1]+"/keep-awake.json";fs.writeFileSync(p+".tmp",JSON.stringify({on:process.argv[2]==="on",at:new Date().toISOString()}));fs.renameSync(p+".tmp",p)' $STATE $1
 }
-awake_on() { [[ $(<$STATE/keep-awake.json 2>/dev/null) == *'"on":true'* ]] }
+awake_on() { [[ $(readf $STATE/keep-awake.json) == *'"on":true'* ]] }
 
 history_setup() {
   if [[ -n ${(P)SANDBOX_VAR} ]]; then warn "sandbox: System Settings is not opened and no helper is installed"; return 1; fi
@@ -1045,8 +1061,8 @@ cmd_status() {
   if (( FANCY )); then header; else say "$TITLE $VERSION"; fi
   local h; h=$(bridge_get /health)
   if [[ -n $h ]]; then
-    local st=$(print -r -- $h | /usr/bin/plutil -extract status raw -o - - 2>/dev/null)
-    local linked=$(print -r -- $h | /usr/bin/plutil -extract linked raw -o - - 2>/dev/null)
+    local st=$(print -r -- $h | jval status -)
+    local linked=$(print -r -- $h | jval linked -)
     if [[ $st == connected ]]; then ok "WhatsApp connected"
     elif [[ $st == logged_out && $linked == true ]]; then warn "WhatsApp logged this Mac out" "the phone was unused for 14 days, or this Mac was removed under Linked devices: link again ($RUN link)"
     else warn "WhatsApp: $st" "$( [[ $linked == true ]] || print "not linked: $RUN link" )"; fi
@@ -1055,9 +1071,15 @@ cmd_status() {
   fi
   if ${TMUX_BIN:-tmux} has-session -t "=$TMUXNAME" 2>/dev/null; then ok "Claude Code session running" "peek: tmux attach -t $TMUXNAME"
   else warn "no Claude Code session yet" "it starts within 20 s of $RUN start"; fi
-  grep -h PROBLEM $STATE/session.log 2>/dev/null | tail -1 | sed 's/^/  ✗ /'
+  # the session keeper's last PROBLEM line, only while it still holds: a later session start checks everything again, and
+  # a question on its screen that was answered or went away is over (a 15 Dec question was still shown on 17 Dec).
+  # Questions are kept apart from the rest: an answered survey must never hide "messages are dropped".
+  awk '/ starting session / { q = o = "" }
+       / answered Claude Code.s question| Claude Code.s question is gone/ { q = "" }
+       / PROBLEM: / { if ($0 ~ /asking a question/) q = $0; else o = $0 }
+       END { if (q != "") print q; else if (o != "") print o }' $STATE/session.log 2>/dev/null | sed 's/^/  ✗ /'
   # Claude refusing to answer right now (her plan's limit, a lapsed sign-in), as the watchdog last saw it
-  local spell=$(<$STATE/claude-blocked.json 2>/dev/null)
+  local spell=$(readf $STATE/claude-blocked.json)
   case $spell in
     *'"kind":"limit"'*) warn "Claude can't answer: the Claude plan's usage limit" "it answers again when the limit resets" ;;
     *'"kind":"login"'*|*'"kind":"account"'*) warn "Claude can't answer: it needs you to sign in again" "claude auth login, then: $APP/current/bin/cli claude-check" ;;
@@ -1068,7 +1090,7 @@ cmd_status() {
   else skip "Old chats" "$RUN history"; fi
   awake_on && ok "Stays awake while plugged in" "on WhatsApp: let my Mac sleep" || skip "Sleeps as usual" "on WhatsApp: keep my Mac awake"
   # apps from her Claude account, as the last session start found them (scripts/apps.ts; never a name here)
-  local al=$(<$STATE/apps-last.json 2>/dev/null)
+  local al=$(readf $STATE/apps-last.json)
   if [[ $al == *'"source":"login"'* ]]; then
     if [[ $al == *'"ok":true'* ]]; then ok "Apps from your Claude account" "only the ones kept: $APP/current/bin/cli apps"
     elif [[ $al == *'no claude.ai connector listed'* ]]; then skip "Apps from your Claude account" "none connected (claude.ai/customize/connectors)"
@@ -1081,7 +1103,7 @@ cmd_status() {
     else warn "$TITLE's browser is not running" "$RUN restart"; fi
   fi
   ok "Version $VERSION" "last update check: $(istate_get last_check || print never)"
-  local bad=$(istate_get bad_versions); [[ -n $bad ]] && warn "skipped after failing their checks: $bad"
+  local bad=$(bad_list); [[ -n $bad ]] && warn "skipped after failing their checks: $bad"
   say ""
   say "  ${D}What is on (type settings in WhatsApp to change it):${R}"
   kit $APP/current/scripts/features.ts chat 2>/dev/null
@@ -1137,8 +1159,8 @@ unpack_release() {  # unpack_release TARBALL VERSION -> $APP/versions/VERSION (c
   if [[ -f $stage/$top/runtime/package.json && -f $stage/$top/runtime/package-lock.json ]]; then
     cp $stage/$top/runtime/package.json $stage/$top/package.json && cp $stage/$top/runtime/package-lock.json $stage/$top/package-lock.json || return 1
   fi
-  [[ $(/usr/bin/plutil -extract version raw -o - $stage/$top/package.json) == $v ]] || { log "release says another version"; return 1 }
-  [[ -f $stage/$top/bin/cli && $(/usr/bin/plutil -extract name raw -o - $stage/$top/product.json 2>/dev/null) == $NAME ]] || { log "the release is not $NAME"; return 1 }
+  [[ $(jval version $stage/$top/package.json) == $v ]] || { log "release says another version"; return 1 }
+  [[ -f $stage/$top/bin/cli && $(jval name $stage/$top/product.json) == $NAME ]] || { log "the release is not $NAME"; return 1 }
   rm -rf $APP/versions/$v && mv $stage/$top $APP/versions/$v && rm -rf $stage
   shasum -a 256 $tar | cut -d' ' -f1 > $APP/versions/$v/.release-sha256
 }
@@ -1179,7 +1201,7 @@ activate() {  # activate VERSION [1 = the services ran before: always start them
   ln -sfn versions/$v $APP/current
   write_config || return 1
   # the command stays where setup put it (an update runs with launchd's PATH, which is not the person's)
-  local cl=$(<$APP/command-link 2>/dev/null)
+  local cl=$(readf $APP/command-link)
   [[ $cl == npm:* || ( -n $cl && -L $cl && $(readlink $cl) == $APP/* ) ]] || link_command >/dev/null
   if (( force )) || loaded $LABEL_PREFIX.bridge; then
     load_service $LABEL_PREFIX.bridge && load_service $LABEL_PREFIX.session || return 1
@@ -1195,7 +1217,10 @@ activate() {  # activate VERSION [1 = the services ran before: always start them
   return 0
 }
 
-mark_bad() { local b=$(istate_get bad_versions); istate_set bad_versions "${b:+$b,}$1" }
+# The versions that failed their checks here, comma-separated. Only version numbers count: before 0.11.1 an older macOS's
+# plutil error text could be saved in this list (jval, at the top), and it is dropped the next time the list is written.
+bad_list() { local -a v=(${(s:,:)$(istate_get bad_versions)}); v=(${(M)v:#<->.<->.<->}); print -r -- ${(j:,:)v} }
+mark_bad() { local b=$(bad_list); istate_set bad_versions "${b:+$b,}$1" }
 # What the last update did, and when ("update yourself" on WhatsApp reads it: src/lib/upkeep.ts).
 result() { istate_set last_result "$1" last_result_at "$(date -u +%FT%TZ)" }
 
@@ -1241,7 +1266,7 @@ wait_free() {  # wait_free VERSION
 update_running() {  # an update holds the lock: its process is alive and the lock was touched within the hour
   local lock=$APP/.update-lock holder age
   [[ -d $lock ]] || return 1
-  holder=$(<$lock/pid 2>/dev/null); age=$(( EPOCHSECONDS - $(stat -f %m $lock 2>/dev/null || print 0) ))
+  holder=$(readf $lock/pid); age=$(( EPOCHSECONDS - $(stat -f %m $lock 2>/dev/null || print 0) ))
   [[ -n $holder ]] && kill -0 $holder 2>/dev/null && (( age < 3600 ))
 }
 
@@ -1266,14 +1291,14 @@ cmd_update() {
     local -a c=(${=$(latest_release)})
     if [[ -z $c[1] ]]; then say "offline"
     elif ! vcmp $c[1] $VERSION; then say "newest $VERSION"
-    elif [[ ,$(istate_get bad_versions), == *,$c[1],* ]]; then say "skipped $c[1]"
+    elif [[ ,$(bad_list), == *,$c[1],* ]]; then say "skipped $c[1]"
     else say "newer $c[1]"; fi
     return 0
   fi
   local lock=$APP/.update-lock
   if ! mkdir $lock 2>/dev/null; then
     # a lock left by an update that was killed (logout, shutdown) must not stop updates for good
-    local holder=$(<$lock/pid 2>/dev/null) age=$(( EPOCHSECONDS - $(stat -f %m $lock 2>/dev/null || print 0) ))
+    local holder=$(readf $lock/pid) age=$(( EPOCHSECONDS - $(stat -f %m $lock 2>/dev/null || print 0) ))
     if [[ -n $holder ]] && kill -0 $holder 2>/dev/null && (( age < 3600 )); then [[ $1 == --auto ]] || say "An update is already running."; return 0; fi
     rm -rf -- $lock; mkdir $lock || return 1
   fi
@@ -1286,11 +1311,11 @@ cmd_update() {
   if [[ -z $v ]]; then log "update check: no release found (offline, or npm could not reach $(releases_source))"; result "could not check for updates (offline?)"; [[ $1 == --auto ]] || say "Could not reach the releases; nothing changed."; return 0; fi
   istate_set last_check "$(date -u +%FT%TZ)"
   if ! vcmp $v $cur; then [[ $1 == --auto ]] || say "$TITLE $cur is the latest."; result "up to date ($cur)"; return 0; fi
-  if [[ ,$(istate_get bad_versions), == *,$v,* ]]; then log "update: $v failed before; skipping it"; [[ $1 == --auto ]] || say "$v failed its checks before; staying on $cur."; return 0; fi
+  if [[ ,$(bad_list), == *,$v,* ]]; then log "update: $v failed before; skipping it"; [[ $1 == --auto ]] || say "$v failed its checks before; staying on $cur."; return 0; fi
   [[ $1 == --auto ]] || say "Updating $TITLE $cur -> $v…"
   # a release an earlier run fetched and tested, then left waiting for a free moment: not fetched or tested again
   local tested=0
-  [[ -s $APP/versions/$v/.tested && $(<$APP/versions/$v/.tested) == $(<$APP/versions/$v/.release-sha256 2>/dev/null) ]] && tested=1
+  [[ -s $APP/versions/$v/.tested && $(<$APP/versions/$v/.tested) == $(readf $APP/versions/$v/.release-sha256) ]] && tested=1
   if (( ! tested )); then
     log "update: $cur -> $v"
     local dl=$APP/downloads
@@ -1410,7 +1435,7 @@ cmd_uninstall() {
     done
   done
   # 4. the command and the folder
-  local link=$(<$APP/command-link 2>/dev/null)
+  local link=$(readf $APP/command-link)
   [[ -n $link && -L $link && $(readlink $link) == $APP/* ]] && rm -f $link
   [[ $link == npm:* ]] && skip "the $NAME command from npm install -g stays" "npm uninstall -g $NPM_PKG removes it"
   # the assistant's own conversations, which Claude Code keeps under the folder it ran in

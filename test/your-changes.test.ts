@@ -358,11 +358,14 @@ test('an update that changes a default: it reaches everyone who never chose, and
   assert.match(text, /You changed this yourself, so I left it as you set it:/)
   assert.match(text, /Ask before sending messages: yours stays off\. For everyone else it is now on: every message waits for your yes again\./)
   assert.match(text, /Say 'use the new ask before sending messages'\. Or leave it as it is\./)
-  // "use the new ask before sending messages"
-  const o = parseTakeNew('Use the new ask before sending messages', openOffers(dir))
+  // "use the new ask before sending messages", an hour after the update. Every check here runs on the test's own clock:
+  // read against the real one, the one-day window for a bare "use the new" closed on 17 Dec 2026 10:00 UTC, the test
+  // failed from then on, and every Mac refused the update whose own tests it is (0.11.0).
+  const soon = at.getTime() + 3600_000
+  const o = parseTakeNew('Use the new ask before sending messages', openOffers(dir, soon), soon)
   assert.equal(o?.key, 'rule:askMessages')
-  assert.equal(parseTakeNew('use the new', openOffers(dir))?.key, 'rule:askMessages', 'one open: plain "use the new" means it')
-  assert.equal(parseTakeNew('use the new phone', openOffers(dir)), null)
+  assert.equal(parseTakeNew('use the new', openOffers(dir, soon), soon)?.key, 'rule:askMessages', 'one open: plain "use the new" means it')
+  assert.equal(parseTakeNew('use the new phone', openOffers(dir, soon), soon), null)
   // weeks later, a bare "use the new one" means nothing; the name still works for a month
   const later = at.getTime() + 3 * 24 * 3600_000
   assert.equal(parseTakeNew('use the new one', openOffers(dir, later), later), null)

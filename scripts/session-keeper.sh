@@ -149,7 +149,8 @@ dialog_check() {
       elif (( $(date +%s) - unknown_since >= 60 )) && [[ $told_q != $q ]]; then
         $NODE $ROOT/scripts/dialogs.ts tell "$q" >/dev/null 2>&1 && told_q=$q
       fi ;;
-    *) unknown_q= ;;
+    *) [[ -n $unknown_q ]] && echo "$(ts) Claude Code's question is gone: \"$unknown_q\""   # status stops showing its PROBLEM line
+       unknown_q= ;;
   esac
 }
 

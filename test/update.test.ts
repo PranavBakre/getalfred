@@ -145,6 +145,61 @@ test('a release that breaks after switching goes back by itself, and the rollbac
   assert.equal(m.now(), '0.1.0')
 })
 
+// An older macOS's plutil prints the error for a key that isn't there on standard output, as if it were the value.
+// A Mac like that saved the error as its list of skipped versions, its status line showed it, and the two tests above
+// failed there, so it refused 0.10.0 (17 Dec 2026). Both ways it can end: plutil's own status kept, or 0.
+for (const ends of ['with its own status', 'with status 0'] as const) {
+  test(`on an older macOS, whose plutil prints a missing key's error as the value (${ends}), nothing reads it as a setting`, () => {
+    const m = setUp('0.1.0')
+    const fake = join(m.sb, 'old-plutil')
+    writeFileSync(fake, `#!/bin/zsh\nout=$(/usr/bin/plutil "$@" 2>&1); rc=$?\nprint -r -- "$out"\nexit ${ends === 'with status 0' ? '0' : '$rc'}\n`, { mode: 0o755 })
+    m.env[`${UP}_PLUTIL`] = fake
+    const said = (r: ReturnType<typeof m.run>) => r.stdout + r.stderr
+    // nothing saved yet: never checked, nothing skipped
+    const first = said(m.run('status'))
+    assert.match(first, /last update check: never/)
+    assert.doesNotMatch(first, /Could not extract|skipped after failing/)
+    // a release whose tests fail is skipped, and the list holds only its version
+    makeRelease(m.rel, '0.1.3', root => writeFileSync(join(root, 'FAIL_SELFTEST'), 'x')); m.releases('0.1.3')
+    assert.equal(m.run('update').status, 1)
+    assert.equal(m.istate().bad_versions, '0.1.3')
+    assert.match(m.run('update').stdout, /0\.1\.3 failed its checks before; staying on 0\.1\.0/)
+    // what an older release saved there (the error text, then the version) reads as nothing: never shown, and gone at
+    // the next write. Forgetting that version is safe: updates only ever go to a newer one.
+    const st = m.istate()
+    writeFileSync(join(m.app, 'install-state.json'), JSON.stringify({ ...st, bad_versions: `${m.app}/install-state.json: Could not extract value, error: No value at that key path or invalid key path: bad_versions,0.1.3` }))
+    const later = said(m.run('status'))
+    assert.doesNotMatch(later, /Could not extract|skipped after failing/)
+    makeRelease(m.rel, '0.1.4', root => writeFileSync(join(root, 'FAIL_SELFTEST'), 'x')); m.releases('0.1.3', '0.1.4')
+    assert.equal(m.run('update').status, 1)
+    assert.equal(m.istate().bad_versions, '0.1.4')
+    assert.equal(m.now(), '0.1.0')
+  })
+}
+
+test('status shows a problem only while it holds, and nothing about state files a fresh install does not have yet', () => {
+  const m = setUp('0.1.0')
+  const log = join(m.app, 'state', 'session.log'), said = () => { const r = m.run('status'); return r.stdout + r.stderr }
+  mkdirSync(join(m.app, 'state'), { recursive: true })
+  const q = `2026-12-15T10:05:00Z PROBLEM: Claude Code is asking a question on Alfred's screen that nothing here answers: "Try it?"`
+  writeFileSync(log, `2026-12-15T10:00:00Z starting session (MODEL=x)\n${q}\n2026-12-15T10:06:00Z watchdog: ok\n`)
+  const now = said()
+  assert.match(now, /✗ .*asking a question/, 'a question still on the screen is shown')
+  assert.doesNotMatch(now, /no such file or directory/)
+  writeFileSync(log, `${readFileSync(log, 'utf8')}2026-12-15T10:09:00Z Claude Code's question is gone: "Try it?"\n`)
+  assert.doesNotMatch(said(), /asking a question/, 'one that went away is not')
+  writeFileSync(log, `2026-12-15T10:00:00Z starting session (MODEL=x)\n${q}\n2026-12-16T09:00:00Z starting session (MODEL=x)\n`)
+  assert.doesNotMatch(said(), /asking a question/, 'nor one from before the session started again')
+  // a problem that is not a question stays until the next start, whatever questions come and go after it
+  writeFileSync(log, `2026-12-16T09:00:00Z starting session (MODEL=x)\n2026-12-16T09:00:10Z PROBLEM: Claude Code is not delivering WhatsApp messages to the session\n${q}\n2026-12-16T09:01:00Z answered Claude Code's question: survey\n2026-12-16T09:02:00Z Claude Code's question is gone: "Try it?"\n`)
+  assert.match(said(), /✗ .*not delivering WhatsApp messages/)
+})
+
+test('bin/cli reads every value through jval: a plutil call of its own would bring the older-macOS bug back unseen', () => {
+  const lines = readFileSync(join(REPO, 'bin', 'cli'), 'utf8').split('\n').filter(l => l.includes('plutil') && !/^\s*#/.test(l))
+  assert.deepEqual(lines.filter(l => !/^PLUTIL=\/usr\/bin\/plutil$|\$PLUTIL -extract|^PLUTIL_VAR=|PLUTIL=\$\{\(P\)PLUTIL_VAR\}/.test(l.trim())), [])
+})
+
 test('uninstall removes the command, the background services\' files and the whole folder (nothing linked: nothing to unlink)', () => {
   const m = setUp('0.1.0')
   symlinkSync(join(m.app, 'current', 'bin', 'cli'), join(m.home, '.local', 'bin', P.name))
