@@ -5,8 +5,9 @@
 //     tracked files and new files git does not ignore). Writes OUTDIR/<package>-<version>.tgz and, beside it,
 //     <package>-<version>.files.txt (every path in it) for the privacy scan before anything is published.
 //
-// What goes in is an allowlist (FILES below): the program, its tests (every update runs the new version's own tests
-// before it switches) and the README pictures. Never the notes for builders (HANDOFF.md, DESIGN.md), the private word
+// What goes in is an allowlist (FILES below): the program, one quick test (test/starts-here.test.ts: what an Alfred
+// up to 0.11.1 runs before it switches to a new version; all of the tests run before a release, never on people's Macs,
+// 18 Dec 2026) and the README pictures. Never the notes for builders (HANDOFF.md, DESIGN.md), the private word
 // list, or a picture of a WhatsApp code. The package has no install scripts.
 //
 // The package itself names no dependencies, so `npx <package>` fetches one small file and runs its command on any Node
@@ -24,7 +25,7 @@ import { isMain } from '../src/lib/paths.ts'
 const ROOT = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
 
 export const FILES = [
-  'bin/', 'src/', 'scripts/', 'home/', 'assets/', 'test/', 'installer/install.sh.in', 'product.json', 'WHATSNEW.md', 'runtime/',
+  'bin/', 'src/', 'scripts/', 'home/', 'assets/', 'test/starts-here.test.ts', 'installer/install.sh.in', 'product.json', 'WHATSNEW.md', 'runtime/',
   // the old-chats helper, built by the release (scripts/history-helper.sh prebuild): nothing compiles on her Mac
   'prebuilt/',
   // the page Claude reads when someone pastes the install prompt (product.json "setup" redirects to

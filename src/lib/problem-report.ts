@@ -1,4 +1,6 @@
-// Telling the Alfred team that an update failed on this Mac (17 Dec 2026). The owner: "Each Mac runs these tests before
+// Telling the Alfred team that an update failed on this Mac (17 Dec 2026), or, since 0.11.3, that something else broke
+// here (src/lib/break-report.ts decides when; the owner, 18 Dec 2026: "alfred is still not working on others btw. how do
+// we actually debug this? how can other devices send us anon errors?"). The owner: "Each Mac runs these tests before
 // they accept an update, don't you think that's a little too much? And if something breaks, then they should tell us,
 // and we can auto fix it." So the update no longer runs the full tests on each Mac (a quick start check instead,
 // scripts/start-check.ts), and a release that won't start or won't run on some Mac reaches us through this report.
@@ -9,8 +11,9 @@
 //   step     where it failed: parts (its packages didn't install), start (its code doesn't load here), updater (its
 //            own updater doesn't work here, so it would never update again), services (its
 //            background services didn't load), bridge (it didn't answer after the switch), stayed (it stopped
-//            answering), settings (its settings don't read)
-//   macos    "15.3.1"; chip "arm64" or "x64"; node "24.15.0"
+//            answering), settings (its settings don't read); and since 0.11.3 (BREAKS): setup, crash, whatsapp, stuck,
+//            claude, unanswered (src/lib/break-report.ts), where from = version and code is a fixed word
+//   macos    "15.3.1"; chip "arm64" or "x64"; node "24.15.0" ("" only when a setup stopped before node was there)
 //   error    the kind of error: a name like "SyntaxError", or "npm" or "zsh"; "" if none was found
 //   code     its code, like "ERR_MODULE_NOT_FOUND", "ENOTFOUND" or "PARSE_ERROR"; or ""
 //   at       where in Alfred's own code, like "src/lib/store.ts:120" or "bin/cli:1302"; or ""
@@ -18,7 +21,8 @@
 // person wrote, no name, no path of theirs, no number and no chat can be in it, and no sentence reaches whoever fixes it
 // (the fixing is automatic on our side). No install id.
 //
-// At most once per release and step on a Mac. Off together with the weekly count ("stop counting me" in
+// An update's report goes at most once per release and step on a Mac; a break's once per release, step and code (sentKey),
+// and at most BREAKS_PER_DAY a day in all. Off together with the weekly count ("stop counting me" in
 // <state>/weekly-count.json; NO_COUNT, CLAUDE_WA_NO_COUNT or DO_NOT_TRACK, which bin/cli checks). Only a real install
 // sends: in a sandbox, bin/cli has an address only when a test gives one (a file).
 
@@ -26,7 +30,11 @@ import { appendFileSync, existsSync, readFileSync, realpathSync, renameSync, wri
 import { join } from 'node:path'
 
 export const PROBLEM_FILE = 'problem-reports.json'
-export const STEPS = ['parts', 'start', 'updater', 'services', 'bridge', 'stayed', 'settings'] as const
+export const UPDATE_STEPS = ['parts', 'start', 'updater', 'services', 'bridge', 'stayed', 'settings'] as const
+/** what else can break (0.11.3): src/lib/break-report.ts, and bin/cli for the setup */
+export const BREAKS = ['setup', 'crash', 'whatsapp', 'stuck', 'claude', 'unanswered'] as const
+export const STEPS = [...UPDATE_STEPS, ...BREAKS] as const
+export const BREAKS_PER_DAY = 4
 export type Step = (typeof STEPS)[number]
 export const KEYS = ['version', 'from', 'step', 'macos', 'chip', 'node', 'error', 'code', 'at'] as const
 export type Problem = Record<(typeof KEYS)[number], string>
@@ -41,7 +49,7 @@ const SHAPES: Record<(typeof KEYS)[number], RegExp> = {
   step: new RegExp(`^(?:${STEPS.join('|')})$`),
   macos: /^(?:\d{1,2}(?:\.\d{1,2}){0,2})?$/,
   chip: /^(?:arm64|x64)?$/,
-  node: /^\d{1,3}\.\d{1,3}\.\d{1,3}$/,
+  node: /^(?:\d{1,3}\.\d{1,3}\.\d{1,3})?$/,
   // only what signature() can read: an error class's name (ending Error or Exception), npm or zsh (fresh review: a
   // looser shape let anyone put words of their own in a report)
   error: /^(?:(?:[A-Z][A-Za-z0-9]{0,30})?(?:Error|Exception)|npm|zsh)?$/,
@@ -183,31 +191,65 @@ function readSent(stateDir: string): Sent {
   return { sent: {} }
 }
 
-/** Why nothing goes, or null when the report may go: off with the weekly count, or this one went before. */
-export function holdBack(stateDir: string, p: Pick<Problem, 'version' | 'step'>): string | null {
+const isBreak = (step: string) => (BREAKS as readonly string[]).includes(step)
+const day = (now: number) => new Date(now).toISOString().slice(0, 10)
+type Keyed = Pick<Problem, 'version' | 'step'> & Partial<Pick<Problem, 'code' | 'error' | 'at'>>
+/** The key a report is remembered by: once per release and step for an update; for a break once per release, step and
+ *  code (a crash: and its kind and place), so a condition that lasts (WhatsApp logged out, a lapsed sign-in) is told once,
+ *  not every day (fresh review, 18 Dec 2026: repeats would fill the server's day and push out a real crash). */
+export const sentKey = (p: Keyed) =>
+  !isBreak(p.step) ? `${p.version} ${p.step}`
+    : p.step === 'crash' ? `${p.version} crash ${p.error || '-'} ${p.code || '-'} ${p.at || '-'}`
+      : `${p.version} ${p.step} ${p.code || '-'}`
+
+/** Off with the weekly count ("stop counting me"), or by a setting in the environment. */
+export function reportsOff(stateDir: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  if (env.NO_COUNT === '1' || env.CLAUDE_WA_NO_COUNT === '1' || env.DO_NOT_TRACK === '1') return 'off by a setting'
   try {
     const f = join(stateDir, 'weekly-count.json')
     if (existsSync(f) && JSON.parse(readFileSync(f, 'utf8'))?.off === true) return 'off (stop counting me)'
   } catch {}
-  if (readSent(stateDir).sent[`${p.version} ${p.step}`]) return 'sent before'
   return null
 }
 
-/** Marks it sent (the newest 20 are kept). */
-export function remember(stateDir: string, p: Pick<Problem, 'version' | 'step'>, now = Date.now()): void {
-  const s = readSent(stateDir)
-  s.sent[`${p.version} ${p.step}`] = new Date(now).toISOString().slice(0, 10)
-  const keep = Object.fromEntries(Object.entries(s.sent).slice(-20))
+/** Why nothing goes, or null when the report may go: off with the weekly count, this one went before, or this Mac sent
+ *  BREAKS_PER_DAY breaks today. */
+export function holdBack(stateDir: string, p: Keyed, now = Date.now(), env: NodeJS.ProcessEnv = process.env): string | null {
+  const off = reportsOff(stateDir, env)
+  if (off) return off
+  const sent = readSent(stateDir).sent
+  if (sent[sentKey(p)]) return 'sent before'
+  if (isBreak(p.step) && Object.entries(sent).filter(([k, d]) => d === day(now) && isBreak(k.split(' ')[1] ?? '')).length >= BREAKS_PER_DAY) return 'enough sent today'
+  return null
+}
+
+function writeSent(stateDir: string, s: Sent): void {
   const f = join(stateDir, PROBLEM_FILE)
-  writeFileSync(f + '.tmp', JSON.stringify({ sent: keep }) + '\n', { mode: 0o600 })
+  writeFileSync(f + '.tmp', JSON.stringify({ sent: Object.fromEntries(Object.entries(s.sent).slice(-40)) }) + '\n', { mode: 0o600 })
   renameSync(f + '.tmp', f)
+}
+
+/** Marks it sent, with the day (the newest 40 are kept). Throws when it can't be written: then nothing may be sent. */
+export function remember(stateDir: string, p: Keyed, now = Date.now()): void {
+  const s = readSent(stateDir)
+  s.sent[sentKey(p)] = day(now)
+  writeSent(stateDir, s)
+}
+
+/** Takes the mark back (a send that never reached the endpoint, or came back "full today", goes again later). */
+export function forget(stateDir: string, p: Keyed): void {
+  const s = readSent(stateDir)
+  delete s.sent[sentKey(p)]
+  writeSent(stateDir, s)
 }
 
 /** Sends it: an https address gets one POST; "file:PATH" (tests only) gets the line written there. */
 export async function sendProblem(url: string, p: Problem, fetchImpl: typeof fetch = fetch): Promise<string> {
   const why = problemShape(p)
   if (why) return `not sent: ${why}`
-  if (url.startsWith('file:')) { appendFileSync(url.slice(5), JSON.stringify(p) + '\n'); return 'sent' }
+  if (url.startsWith('file:')) {
+    try { appendFileSync(url.slice(5), JSON.stringify(p) + '\n'); return 'sent' } catch (e) { return `not sent: ${String((e as Error)?.name ?? 'error')}` }
+  }
   if (!/^https:\/\/[^\s]+$/.test(url)) return 'not sent: not an https address'
   try {
     const r = await fetchImpl(url, {

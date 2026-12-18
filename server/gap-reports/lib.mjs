@@ -209,24 +209,30 @@ export async function handleAlive(request, { limits, store, now = () => Date.now
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Problem reports (POST /api/problem): an update failed on some Mac (17 Dec 2026). The owner: "Each Mac runs these tests
-// before they accept an update, don't you think that's a little too much? And if something breaks, then they should
-// tell us, and we can auto fix it." Alfred no longer runs its full tests on each Mac; this is how a release that won't
-// start or run somewhere reaches us. Alfred's side: src/lib/problem-report.ts (the same shapes; its test checks both).
+// Problem reports (POST /api/problem): an update failed on some Mac (17 Dec 2026), or, since 0.11.3 (18 Dec 2026),
+// something else broke there. The owner: "Each Mac runs these tests before they accept an update, don't you think that's
+// a little too much? And if something breaks, then they should tell us, and we can auto fix it." Then, 18 Dec: "alfred is
+// still not working on others btw. how do we actually debug this? how can other devices send us anon errors?" Alfred's
+// side: src/lib/problem-report.ts and src/lib/break-report.ts (the same shapes; its test checks both).
 //
-// A report is exactly { version, from, step, macos, chip, node, error, code, at }: versions, where the update failed (a
-// fixed word), macOS/chip/node versions, and the error's kind, code and place in Alfred's code as names only, never its
-// words. No install id. Kept: those and the date, one private file each (p/<date>/<random>.json), deleted by Blob
-// itself after PROBLEM_TTL_DAYS (the owner's Mac copies them and deletes them sooner). No address, time or headers.
+// A report is exactly { version, from, step, macos, chip, node, error, code, at }: versions, where it failed (a fixed
+// word: an update's step, or setup, crash, whatsapp, stuck, claude, unanswered), macOS/chip/node versions, and the
+// error's kind, code and place in Alfred's code as names only, never its words. No install id. Kept: those and the date,
+// one private file each (p/<date>/<random>.json), deleted by Blob itself after PROBLEM_TTL_DAYS (the owner's Mac copies
+// them and deletes them sooner). No address, time or headers.
 // At most PROBLEM_DAILY_CAP kept a day across instances (the day's files are counted in the store first, as the weekly
 // count does). A kept report costs 3 of the free Blob plan's 2,000 advanced operations a month (the count, the file, its
-// expiry), shared with the gap reports and the weekly count (up to ~1,300): 4 a day is at most ~370 (fresh review,
-// 17 Dec 2026: 10 could turn the whole store off). Reports carry no install id, so made-up ones can fill a day; the
-// fixer acts only on a failure it reproduces in the released code. Past the cap: 429, never "kept". PROBLEM_OFF=1
-// turns it off.
+// expiry), shared with the gap reports, the weekly count (~1,300 at its cap of 100 a week) and the owner's pull (a
+// listing every 3 hours, ~240): 4 a day is at most ~370 (fresh reviews, 17 and 18 Dec 2026: 8 would put the store past
+// 2,000 at the weekly count's cap). Each Mac tells each kind once per release, so a day fills only with new news, and a
+// Mac told "full today" tries again the next day. Reports carry no install id, so made-up ones can fill a day; the fixer
+// acts only on a failure it reproduces in the released code. Past the cap: 429, never "kept". PROBLEM_OFF=1 turns it
+// off.
 
 export const PROBLEM_KEYS = ['version', 'from', 'step', 'macos', 'chip', 'node', 'error', 'code', 'at']
-export const PROBLEM_STEPS = ['parts', 'start', 'updater', 'services', 'bridge', 'stayed', 'settings']
+// an update's steps (bin/cli), then what else can break (0.11.3): setup, the program crashing, WhatsApp, a part the
+// watchdog could not bring back, Claude refusing, a message left with no answer
+export const PROBLEM_STEPS = ['parts', 'start', 'updater', 'services', 'bridge', 'stayed', 'settings', 'setup', 'crash', 'whatsapp', 'stuck', 'claude', 'unanswered']
 export const PROBLEM_TTL_DAYS = 30
 export const PROBLEM_DAILY_CAP = 4
 const PROBLEM_SHAPES = {
@@ -235,7 +241,8 @@ const PROBLEM_SHAPES = {
   step: new RegExp(`^(?:${PROBLEM_STEPS.join('|')})$`),
   macos: /^(?:\d{1,2}(?:\.\d{1,2}){0,2})?$/,
   chip: /^(?:arm64|x64)?$/,
-  node: /^\d{1,3}\.\d{1,3}\.\d{1,3}$/,
+  // "" only when a setup stops before node is there
+  node: /^(?:\d{1,3}\.\d{1,3}\.\d{1,3})?$/,
   error: /^(?:(?:[A-Z][A-Za-z0-9]{0,30})?(?:Error|Exception)|npm|zsh)?$/,
   code: /^(?:[A-Z][A-Z0-9_]{1,39})?$/,
   at: /^(?:(?:src|scripts|bin)(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,60}){1,4}(?::\d{1,6})?)?$/,

@@ -112,6 +112,9 @@ test('the port: picked once from the free ones after the bridge\'s, never 9222 o
   assert.equal(await freeBrowserPort(4517, async () => true), 4527)
   const busy = new Set([4527, 4528])
   assert.equal(await freeBrowserPort(4517, async p => !busy.has(p)), 4529)
+  // a bridge near the top of the ports (a test's bridge gets whatever the Mac hands out): below it
+  assert.equal(await freeBrowserPort(65527, async () => true), 65517)
+  assert.equal(await freeBrowserPort(65500, async () => true), 65510)
   assert.equal(await freeBrowserPort(9212, async () => true), 9223, 'from 9222 on: 9222 skipped')
   assert.equal(await freeBrowserPort(9214, async () => true), 9225, '9224 is skipped even when it looks free')
 })

@@ -76,7 +76,10 @@ test('the package: only what runs and its tests, a command named after the produ
   for (const s of Object.keys(pub.scripts ?? {})) assert.ok(!/^(pre|post)?install$|^prepare$|^prepack$|^postpack$/.test(s), `no install-time script (${s})`)
   for (const f of r.files) assert.ok(FILES.some(w => (w.endsWith('/') ? f.startsWith(w) : f === w)) || ['package.json', 'README.md'].includes(f), `${f} is on the list`)
   for (const never of ['HANDOFF.md', 'DESIGN.md', 'docs/link.png', 'package-lock.json', 'npm-shrinkwrap.json', '.gitignore', 'config.env']) assert.ok(!r.files.includes(never), `${never} is not in the package`)
-  assert.ok(r.files.includes('bin/alfred') && r.files.includes('bin/cli') && r.files.some(f => f.startsWith('test/')), 'the launcher, the command, and the tests every update runs')
+  assert.ok(r.files.includes('bin/alfred') && r.files.includes('bin/cli'), 'the launcher and the command')
+  // one quick test: what an Alfred up to 0.11.1 runs before it switches (`node --test 'test/**/*.test.ts'`); all of the
+  // tests stay out of people's Macs (18 Dec 2026)
+  assert.deepEqual(r.files.filter(f => f.startsWith('test/')), ['test/starts-here.test.ts'])
   const inside = (f: string) => JSON.parse(execFileSync('/usr/bin/tar', ['-xzOf', r.tgz, `package/${f}`], { encoding: 'utf8' }))
   assert.equal(inside('package.json').dependencies, undefined, 'npx fetches one small file, on any Node version')
   assert.equal(inside('package.json').engines, undefined)
@@ -191,7 +194,7 @@ test('the page for Claude: not a Mac = say so and stop, installing and changing 
   assert.match(page.split('\n## ')[0], /1\. Alfred runs on their Mac, from a chat that runs on that Mac\. Check that first \(step 1\)\./, 'and the page says so first, in case only a summary of it is read')
   // the six lines are the welcome's own, word for word, and their yes is asked before anything is added
   const cli = readFileSync(join(REPO, 'bin', 'cli'), 'utf8')
-  for (const line of ['Claude Code runs with permission prompts off, so it works while you\'re away.', 'It links WhatsApp the way WhatsApp Web does (unofficial, a small risk).', 'What it reads goes to Claude. Nothing goes to anyone without your yes.', 'Exceptions: a short line to the Alfred team when it can\'t do something.', 'And a weekly count: a random code, new each week, and Alfred\'s version.', 'And if an update fails: where it failed, never anything of yours.']) {
+  for (const line of ['Claude Code runs with permission prompts off, so it works while you\'re away.', 'It links WhatsApp the way WhatsApp Web does (unofficial, a small risk).', 'What it reads goes to Claude. Nothing goes to anyone without your yes.', 'Exceptions: a short line to the Alfred team when it can\'t do something.', 'And a weekly count: a random code, new each week, and Alfred\'s version.', 'And if something breaks: where it broke, never anything of yours.']) {
     assert.ok(cli.includes(line), `the welcome says: ${line}`)
     assert.ok(page.includes(line.replace('so it works', 'so it can work')), `the page shows it: ${line}`)
   }

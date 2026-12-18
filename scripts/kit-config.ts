@@ -181,12 +181,16 @@ export const labels = (c: Pick<KitConfig, 'LABEL_PREFIX'>) => ({
 })
 
 /**
- * A free port for Alfred's own browser: the first one from the bridge's port + 10 that nothing on this Mac listens on
+ * A free port for Alfred's own browser: the first one from the bridge's port + 10 upward (then from - 10 downward) that nothing on this Mac listens on
  * (the bridge has its port, + 1 for the stand-in's control and + 2 for the A2A address). Never 9222 or 9224 (the
  * usual DevTools ports; another browser on this Mac may have them).
  */
 export async function freeBrowserPort(bridgePort: number, isFree: (p: number) => Promise<boolean> = portFree): Promise<number> {
-  for (let p = bridgePort + 10; p < bridgePort + 200 && p < 65536; p++) {
+  // above it; and when the bridge's port is near the top (a test's bridge gets any port the Mac hands out: 0.11.3's
+  // release check got 65527 and there was no room above), below it
+  const above = Array.from({ length: 190 }, (_, i) => bridgePort + 10 + i).filter(p => p < 65536)
+  const below = Array.from({ length: 190 }, (_, i) => bridgePort - 10 - i).filter(p => p >= 1024)
+  for (const p of [...above, ...below]) {
     if (RESERVED_PORTS.includes(p)) continue
     if (await isFree(p)) return p
   }

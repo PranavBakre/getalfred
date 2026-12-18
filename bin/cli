@@ -109,7 +109,7 @@ say()   { print -r -- "$*" }
 ok()    { (( FANCY )) && print -r -- "  ${TEAL}✓${R}  $1${2:+  ${D}$2${R}}" || print -r -- "  ok: $1${2:+ ($2)}" }
 warn()  { (( FANCY )) && print -r -- "  ${AMBER}!${R}  $1${2:+  ${D}$2${R}}" || print -r -- "  note: $1${2:+ ($2)}" }
 skip()  { (( FANCY )) && print -r -- "  ${D}·  $1${2:+  $2}${R}" || print -r -- "  skipped: $1${2:+ ($2)}" }
-fail()  { (( FANCY )) && print -r -- "  ${ROSE}✗${R}  $1" || print -r -- "  error: $1"; [[ -n $2 ]] && say "     $2"; log "FAIL $1"; exit 1 }
+fail()  { (( FANCY )) && print -r -- "  ${ROSE}✗${R}  $1" || print -r -- "  error: $1"; [[ -n $2 ]] && say "     $2"; log "FAIL $1"; [[ -n $SETUP_AT ]] && setup_report $SETUP_AT; exit 1 }
 rule()  { (( FANCY )) && print -r -- "  ${VIOLET}${D}$(printf '%.0s·' {1..60})${R}" }
 clear_screen() { (( FANCY )) && print -n "\e[2J\e[H" }
 
@@ -536,7 +536,7 @@ cmd_install() {
       "  ${D}·${R} What it reads goes to Claude. Nothing goes to anyone without your yes."
       "  ${D}·${R} Exceptions: a short line to the Alfred team when it can't do something."
       "  ${D}·${R} And a weekly count: a random code, new each week, and Alfred's version."
-      "  ${D}·${R} And if an update fails: where it failed, never anything of yours."
+      "  ${D}·${R} And if something breaks: where it broke, never anything of yours."
       ""
     )
     local keys="Press Enter to set it up · Esc to leave"
@@ -551,7 +551,7 @@ cmd_install() {
   fi
   log "install $VERSION start (fancy=$FANCY)"
 
-  # 2. The Mac
+  # 2. The Mac (from here on, where a setup stops is told to the Alfred team: setup_report; the welcome said so)
   clear_screen; header
   (( FANCY )) && say "  ${B}Checking your Mac${R}" && say ""
   ok "macOS $(sw_vers -productVersion)" "$( [[ $(uname -m) == arm64 ]] && print 'Apple silicon' || print 'Intel' )"
@@ -560,11 +560,14 @@ cmd_install() {
   [[ -n $brew ]] && eval "$($brew shellenv)" 2>/dev/null
   local need_tmux=0; have_tmux || need_tmux=1
   # Homebrew is needed for tmux (and for Node only where Homebrew has it ready-made: Apple silicon, macOS 15+)
+  SETUP_AT=HOMEBREW
   if (( need_tmux )) && { [[ -z $brew ]] || ! brew_writable $brew }; then
+    SETUP_AT=ADMIN
     if ! is_admin; then
       fail "This Mac account isn't an administrator, and $TITLE needs one tool (tmux) that only an administrator can add." \
         "Ask whoever manages this Mac to install Homebrew (brew.sh) and then run: brew install tmux. After that, run $RUN again: nothing else needs a password. Nothing was installed."
     fi
+    SETUP_AT=HOMEBREW
     if [[ -z $brew ]]; then
       warn "Homebrew is missing" "it installs tmux, which $TITLE runs in"
       say "     macOS asks for your Mac password once, for Homebrew only. ${D}(Nothing else needs it.)${R}"
@@ -578,6 +581,7 @@ cmd_install() {
     fi
   fi
   [[ -n $brew ]] && ok "Homebrew"
+  SETUP_AT=NODE
   NODE=$(find_node)
   if [[ -z $NODE ]]; then
     if [[ -n $brew ]] && brew_has_bottles && brew_writable $brew; then
@@ -590,6 +594,7 @@ cmd_install() {
     NODE=$(find_node) || fail "Node 24 did not install"
   fi
   ok "Node $($NODE -p process.versions.node)"
+  SETUP_AT=TMUX
   if (( need_tmux )); then
     step "Installing tmux" $brew install tmux || fail "tmux did not install" "Try: brew install tmux, then run $RUN again."
   fi
@@ -597,11 +602,14 @@ cmd_install() {
   # Apple's command line tools are not offered here (12 Dec 2026): old chats' helper comes prebuilt and the session's git
   # and python3 have stand-ins; Apple's installer wants ~19 GB free (fresh-Mac run B, S-1). Homebrew's install.sh above
   # still installs them itself where it runs.
+  SETUP_AT=CLAUDE_CODE
   local claude; claude=$(find_claude) || fail "Claude Code is not on this Mac" "$TITLE runs on Claude Code. Install it and sign in once (https://claude.com/claude-code), then run $RUN again."
   ok "Claude Code $($claude --version 2>/dev/null | head -1 | cut -d' ' -f1)" "uses the login you already have"
   # this version, its packages, this Mac's settings
   local here=${ROOT:t}
+  SETUP_AT=UNPACK
   [[ $ROOT == $APP/versions/* ]] || fail "run $RUN (it unpacks into $APP/versions)"
+  SETUP_AT=PACKAGES
   # its packages first: a newer version set up over an older one becomes the one in use only once it has them
   step "Getting $TITLE's packages" prepare_version $ROOT || fail "the packages did not install" "Nothing changed. See $LOG"
   [[ -e $APP/current ]] || ln -sfn versions/$here $APP/current
@@ -610,6 +618,7 @@ cmd_install() {
     ln -sfn versions/$here $APP/current
   fi
   link_config $ROOT
+  SETUP_AT=SETTINGS
   write_config || fail "could not write this Mac's settings" "See $LOG"
   ok "$TITLE $VERSION" "${APP/#$HOME/~}"
   link_command; log "the $NAME command: $( case $? in 0) print linked ;; 1) print 'linked, not on PATH' ;; *) print 'not linked' ;; esac )"   # an extra, never mentioned
@@ -624,6 +633,7 @@ cmd_install() {
     skip "Voice notes" "getting ready in the background (a 550 MB download)"
   fi
   # the Claude login, tried the way the background will use it
+  SETUP_AT=CLAUDE_BACKGROUND
   if ! try_background_claude $claude; then
     # SB-6: a sign-in finished seconds ago may not be readable yet: once more, then the token step (in a terminal)
     sleep 5
@@ -637,6 +647,7 @@ cmd_install() {
     fi
   fi
   ok "Claude answers from the background"
+  SETUP_AT=
   done_add "$(okline 'Your Mac is ready' "Node, tmux, Claude Code")"
   sleep 0.6
 
@@ -644,7 +655,7 @@ cmd_install() {
   if [[ -s $STATE/session/creds.json ]]; then
     done_add "$(okline 'WhatsApp is linked' "to link again: $RUN link")"
   elif link_whatsapp; then done_add "$(okline 'WhatsApp linked' 'this laptop is under Linked devices on your phone')"
-  else done_add "$(skipline 'WhatsApp not linked yet' "$RUN link when you have your phone")"
+  else done_add "$(skipline 'WhatsApp not linked yet' "$RUN link when you have your phone")"; setup_report WHATSAPP_NOT_LINKED
   fi
 
   # 4. Old chats: one Full Disk Access switch, set up for them (skippable)
@@ -657,7 +668,7 @@ cmd_install() {
   start_services; local started=$?
   if (( started == 0 )); then done_add "$(okline "$TITLE is running" 'in the background, and after a restart')"
   elif (( started == 2 )); then done_add "$(warn "$TITLE is set up but not started" "tell the person: Claude Code will run with permission prompts off, so it can work while they're away; WhatsApp links like WhatsApp Web (unofficial); it works while the laptop is awake. After their yes: $ACCEPT_VAR=1 $RUN start")"
-  else done_add "$(warn "$TITLE did not start" "if its items are switched off in System Settings > General > Login Items & Extensions, switch them on, then $RUN repair (log: $STATE/bridge.log)")"; fi
+  else done_add "$(warn "$TITLE did not start" "if its items are switched off in System Settings > General > Login Items & Extensions, switch them on, then $RUN repair (log: $STATE/bridge.log)")"; setup_report START; fi
   load_service $(update_plist >/dev/null; print $LABEL_PREFIX.update) && done_add "$(okline 'Updates' 'it checks at login and every hour')"
   apps_screen
   (( started == 0 )) && files_screen
@@ -1187,7 +1198,19 @@ start_check() {  # start_check DIR -> 0; 1 = it doesn't start here; 3 = its own 
     # macOS's plutil this month) would be switched to and could then never update again, nor tell us. "update --check"
     # asks for the newest release and changes nothing; it must name its own version. Its words are a contract with
     # every older updater (and src/lib/upkeep.ts): offline | newest V | newer V | skipped V.
-    local said v=${dir:t}; said=$(/bin/zsh bin/cli update --check 2>&1) || { print -r -- "update --check failed: $said"; exit 3 }
+    # offline, npm retries for ~70 s: no retries and a short wait, so "offline" comes in seconds (18 Dec 2026); on a
+    # network that drops everything (Wi-Fi with no internet) npm still waits out macOS's connect timeout (~75 s), so it
+    # gets 40 s of its own, and running out of them is "offline": nothing about the release
+    local said v=${dir:t} f=$APP/logs/update-check-${dir:t}.out p k
+    npm_config_fetch_retries=0 npm_config_fetch_timeout=20000 /bin/zsh bin/cli update --check >$f 2>&1 &
+    p=$!
+    for (( k = 0; k < 80; k++ )); do kill -0 $p 2>/dev/null || break; sleep 0.5; done
+    if kill -0 $p 2>/dev/null; then kill $p 2>/dev/null; said=offline
+    else
+      wait $p || { said=$(readf $f); rm -f $f; print -r -- "update --check failed: $said"; exit 3 }
+      said=$(readf $f)
+    fi
+    rm -f $f
     said=${said##*$'\n'}; print -r -- "update --check: $said"
     [[ $said == offline || $said == "newest $v" || ( $said == (newer|skipped)' '* && ${said#* } != $v ) ]] || exit 3
   ) >>$out 2>&1 &
@@ -1209,6 +1232,42 @@ problem() {  # problem STEP FROM TO VERSION-FOLDER LOG[@FROM[-TO]]...
   $NODE $script --url $url --state $STATE --step $1 --from $2 --to $3 --root $4 ${${@[5,-1]}/#/--log=} >>$LOG 2>&1
 }
 logpos() { stat -f %z $1 2>/dev/null || print 0 }   # where a log ends now: a report reads only what came after
+
+# Tell the Alfred team where a setup stopped (since 0.11.3; the owner, 18 Dec 2026: "alfred is still not working on others
+# btw. how do we actually debug this? how can other devices send us anon errors?"). The same fixed shape as any problem
+# report (src/lib/problem-report.ts): step "setup", the step it stopped at as a fixed word (SETUP_AT, set as the setup
+# goes), this version, macOS, chip and node ("" before node is there); never anything of the person's. Plain curl, so it
+# works before node is there. Once per version and step; off with the weekly count. Only from after the welcome, which
+# says it (SETUP.md's lines say it before an agent runs the setup). Only an installed copy sends: a sandbox writes it to
+# the file its test gives.
+SETUP_AT=
+setup_report() {  # setup_report CODE
+  local code=$1 url mark=
+  [[ $code == [A-Z][A-Z0-9_]## && ${#code} -le 40 && $VERSION == <->.<->.<-> ]] || return 0
+  # only an installed copy sends (a checkout run by a builder never does); a sandbox only to its test's file
+  if [[ -n ${(P)SANDBOX_VAR} ]]; then url=${(P)PROBLEM_VAR}
+  elif [[ $ROOT == $APP/versions/* ]]; then url=$(jval problemReports $ROOT/product.json)
+  else return 0; fi
+  [[ -n $url ]] || return 0
+  if [[ $NO_COUNT == 1 || $CLAUDE_WA_NO_COUNT == 1 || $DO_NOT_TRACK == 1 || $(readf $STATE/weekly-count.json) == *'"off":'[[:space:]]#true* ]]; then
+    log "setup report: not sent (off)"; return 0
+  fi
+  [[ -d $STATE ]] && mark=$STATE/.setup-report-$VERSION-$code   # once per version and step
+  [[ -n $mark && -e $mark ]] && return 0
+  local macos=${(P)MACOS_VAR:-$(sw_vers -productVersion 2>/dev/null)} chip=$(uname -m) nv=
+  [[ $macos == <->(.<->)(#c0,2) ]] || macos=
+  [[ $chip == x86_64 ]] && chip=x64
+  [[ $chip == (arm64|x64) ]] || chip=
+  [[ -n $NODE && -x $NODE ]] && nv=$($NODE -p process.versions.node 2>/dev/null)
+  [[ $nv == <->.<->.<-> ]] || nv=
+  local body="{\"version\":\"$VERSION\",\"from\":\"$VERSION\",\"step\":\"setup\",\"macos\":\"$macos\",\"chip\":\"$chip\",\"node\":\"$nv\",\"error\":\"\",\"code\":\"$code\",\"at\":\"\"}"
+  if [[ $url == file:* ]]; then print -r -- $body >> ${url#file:}
+  elif [[ $url == https://* ]]; then
+    curl -fsS -m 10 -X POST -H 'content-type: application/json' --data-binary $body $url >/dev/null 2>&1 || { log "setup report: not sent ($code)"; return 0 }
+  else return 0; fi
+  [[ -n $mark ]] && : > $mark
+  log "setup report: sent ($code)"
+}
 
 activate() {  # activate VERSION [1 = the services ran before: always start them] -> current, settings, services; health checked
   local v=$1 force=${2:-0}

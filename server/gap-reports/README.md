@@ -30,16 +30,26 @@ stored). The owner's Mac counts the weeks and keeps totals only (`~/Handbooks/al
 
 ## Problem reports: POST /api/problem
 
-When an update fails on someone's Mac (its packages don't install, it doesn't start, its own updater doesn't work there,
-or it doesn't run after the switch and goes back by itself), Alfred sends exactly `{ version, from, step, macos, chip, node, error, code, at }`: the two
-versions, which step failed (a fixed word), the macOS, chip and node versions, and the error's name, code and place in
+When something breaks on someone's Mac, Alfred sends exactly `{ version, from, step, macos, chip, node, error, code, at }`:
+the versions, where it broke (a fixed word), the macOS, chip and node versions, and the error's name, code and place in
 Alfred's own code (like `TypeError`, `ERR_MODULE_NOT_FOUND`, `src/lib/store.ts:120`). Never the error's words, nothing
 of yours, no install id. Each field has a fixed shape, checked on the Mac and again here (`checkProblem`), so no
 sentence, name, number or path of yours fits. "stop counting me" turns it off.
 
+Where it broke (`step`):
+- an update (since 0.11.2): `parts` (its packages didn't install), `start` (it doesn't start), `updater` (its own updater
+  doesn't work there), `services`, `bridge`, `stayed`, `settings` (it didn't run after the switch and went back by itself)
+- since 0.11.3: `setup` (the setup stopped; `code` says at which step, like `HOMEBREW`, `NODE` or `CLAUDE_CODE`), `crash`
+  (the program stopped with an error), `whatsapp` (logged out, or down for half an hour while the Mac is online: `code`
+  is `LOGGED_OUT` or `DOWN_<WhatsApp's code>`), `stuck` (a part the watchdog restarted was still not working half an hour
+  later, or needed too many restarts: `code` like `SESSION_NOT_PICKED_UP`), `claude` (Claude refused: `LIMIT`, `LOGIN`
+  or `ACCOUNT`), `unanswered` (`NOT_DELIVERED`: a message of theirs never reached Claude in half an hour while the Mac
+  was awake)
+
 Kept: the report and the date, one private file each (`p/<date>/<id>.json`), deleted by Blob itself after 30 days; the
 owner's Mac copies them sooner and deletes them here. At most `PROBLEM_DAILY_CAP` (4) a day across server instances
-(counted in the store first, as for the weekly count), and 2 a day from one address in an instance: a kept report costs 3 of
-the free Blob plan's 2,000 operations a month, shared with the gap reports and the weekly count, so raise it only on a
-paid plan. Past the cap the answer is 429 (never "kept"). Anyone can post one, so the owner's fixer acts only on a failure
-it reproduces in the released code. `PROBLEM_OFF=1` turns the endpoint off (503).
+(counted in the store first, as for the weekly count), and 4 a day from one address in an instance; each Mac tells each
+kind once per release and at most 4 a day, and tries again the next day when told the day is full. A kept report costs 3
+of the free Blob plan's 2,000 operations a month, shared with the gap reports, the weekly count and the owner's pull
+(every 3 hours), so raise it only on a paid plan. Past the cap the answer is 429 (never "kept"). Anyone can post one, so
+the owner's fixer acts only on a failure it reproduces in the released code. `PROBLEM_OFF=1` turns the endpoint off (503).

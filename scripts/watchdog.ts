@@ -15,8 +15,8 @@
 // diagnosable after the fact (with the bridge's own bridge.log: event_loop_stall, http_slow,
 // send_timeout, history_copy_timeout).
 
-import { appendFileSync, existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { appendFileSync, closeSync, existsSync, openSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import { IDLE_ROLLOVER_MS, decideRollover, paneBusy, processBusy, type Signals } from '../src/lib/idle.ts'
 import { UNPICKED_MS, type WatchState, decideWatch, emptyState } from '../src/lib/watchdog.ts'
 import { noteLimited, sessionAccount, stoppedAtLimit } from '../src/lib/ccd.ts'
@@ -25,7 +25,10 @@ import { type LinkAlertState, phoneAlertStep } from '../src/lib/linkalert.ts'
 import { type FallbackScan, scanFallback } from '../src/lib/fallback.ts'
 import { readPhoneAlertConfig, sendPhoneAlert } from '../src/lib/phonealert.ts'
 import { isOn, readSettings } from '../src/lib/features.ts'
-import { STANDIN } from '../src/lib/paths.ts'
+import { KIT_DIR, STANDIN } from '../src/lib/paths.ts'
+import { type Break, type BreakState, decideBreaks } from '../src/lib/break-report.ts'
+import { forget, holdBack, problemShape, remember, sendProblem, sentKey, type Problem } from '../src/lib/problem-report.ts'
+import { execFileSync } from 'node:child_process'
 import {
   STATE_DIR, TRANSCRIPTS, bridgeDb, freshChatOn, bridgeHealth, bridgePost, capturePane, claudeCommand, descendants, newestJsonl,
   transcriptTail, networkReachable, processList, readCursor, readHeartbeat, readIntended, readRollovers, tmuxSession, transcriptsMention,
@@ -46,6 +49,8 @@ type Saved = WatchState & {
   linkAlert?: LinkAlertState
   /** how far into the live session's chat file the fallback check has read, and what it saw (src/lib/fallback.ts) */
   fallbackScan?: FallbackScan | null
+  /** what the break reports have read and when a send last failed (src/lib/break-report.ts) */
+  breaks?: BreakSaved
 }
 
 function load(): Saved {
@@ -61,6 +66,117 @@ function record(event: string, data: Record<string, unknown>): void {
     if (statSync(LOG).size > 2_000_000) writeFileSync(LOG, readFileSync(LOG, 'utf8').split('\n').slice(-3000).join('\n'))
   } catch { /* best effort */ }
 }
+// ---------------------------------------------------------------------------------------------------------------------
+// When something broke that the watchdog could not mend, the Alfred team hears where (src/lib/break-report.ts says when
+// and what; src/lib/problem-report.ts the shape and the once-per-release). Owner, 18 Dec 2026: "how can other devices
+// send us anon errors?" Only a real install sends; a stand-in or a test only to the file its test names.
+// A break waits in the watchdog's state until it is sent (a crash is seen once: offline then, it must not be lost). It
+// is marked sent BEFORE it goes, so a Mac that can't write its state (a full disk) sends nothing rather than the same
+// report every 20 s (fresh review); the mark is taken back when the endpoint was not reached or was full for the day.
+const SEND_RETRY_MS = 10 * 60_000
+const PENDING_DAYS = 3
+type Pending = Break & { since: number }
+type BreakSaved = BreakState & { sendFailedAt?: number; fullUntil?: number; pending?: Pending[] }
+function breakUrl(): string | null {
+  // an installed version lives in <app>/versions/<version>: a checkout (a test run, a builder's copy) never sends
+  if (STANDIN || process.env.CLAUDE_WA_NO_CONFIG || basename(dirname(KIT_DIR)) !== 'versions') {
+    const f = process.env.CLAUDE_WA_PROBLEM_URL ?? ''
+    return f.startsWith('file:') ? f : null
+  }
+  try {
+    const u = JSON.parse(readFileSync(join(KIT_DIR, 'product.json'), 'utf8')).problemReports
+    return typeof u === 'string' && /^https:\/\/[\w.-]+\/\S+$/.test(u) ? u : null
+  } catch { return null }
+}
+function ownVersion(): string {
+  try { return String(JSON.parse(readFileSync(join(KIT_DIR, 'package.json'), 'utf8')).version ?? '') } catch { return '' }
+}
+function macosVersion(): string {
+  try {
+    const v = execFileSync('/usr/bin/sw_vers', ['-productVersion'], { encoding: 'utf8', timeout: 5000 }).trim()
+    return /^\d{1,2}(?:\.\d{1,2}){0,2}$/.test(v) ? v : ''
+  } catch { return '' }
+}
+/** bytes [from, to) of a file, read in place (bridge.log is never rotated: never the whole file each tick) */
+function readRange(file: string, from: number, to: number): string {
+  const n = Math.max(0, to - from)
+  if (!n) return ''
+  const fd = openSync(file, 'r')
+  try {
+    const b = Buffer.alloc(n)
+    const got = readSync(fd, b, 0, n, from)
+    return b.subarray(0, got).toString('utf8')
+  } finally { closeSync(fd) }
+}
+const nextUtcDay = (now: number) => { const d = new Date(now); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1) }
+type BreakInput = {
+  now: number
+  health: { status: string; statusSinceMs?: number | null; lastDisconnectCode?: number | null } | null
+  note: string | null
+  blocked: Spell['kind'] | null
+  oldestUnanswered: { at: number; delivered: boolean } | null
+}
+async function reportBreaks(prev: BreakSaved | undefined, o: BreakInput): Promise<BreakSaved | undefined> {
+  const before = prev ?? {}
+  try {
+    const file = join(STATE_DIR, 'bridge.log')
+    let size = -1
+    try { size = statSync(file).size } catch { /* no log yet */ }
+    const { breaks, state } = decideBreaks(before, {
+      now: o.now, root: KIT_DIR, health: o.health, note: o.note, blocked: o.blocked, oldestUnanswered: o.oldestUnanswered,
+      bridgeLog: size >= 0 ? { size, read: (from, to) => readRange(file, from, to) } : null,
+      network: () => networkReachable(),
+    })
+    const out: BreakSaved = { ...state, sendFailedAt: before.sendFailedAt, fullUntil: before.fullUntil }
+    const url = breakUrl()
+    if (!url) return out
+    const version = ownVersion()
+    const pending: Pending[] = (before.pending ?? []).filter(x => o.now - x.since < PENDING_DAYS * 86_400_000)
+    for (const b of breaks) {
+      const k = sentKey({ version, ...b })
+      // off ("stop counting me") or sent before: never queued, so nothing seen while off goes once it is on again
+      const held = holdBack(STATE_DIR, { version, ...b }, o.now)
+      if (pending.some(x => sentKey({ version, ...x }) === k) || (held && held !== 'enough sent today')) continue
+      pending.push({ ...b, since: o.now })
+    }
+    out.pending = pending.slice(-8)
+    const later = (out.sendFailedAt != null && o.now - out.sendFailedAt < SEND_RETRY_MS) || (out.fullUntil != null && o.now < out.fullUntil)
+    if (!out.pending.length || later) return out
+    let macos: string | null = null
+    const left: Pending[] = []
+    for (let i = 0; i < out.pending.length; i++) {
+      const b = out.pending[i]!
+      macos ??= macosVersion()
+      const p: Problem = { version, from: version, step: b.step, macos, chip: process.arch === 'arm64' || process.arch === 'x64' ? process.arch : '', node: process.versions.node, error: b.error, code: b.code, at: b.at }
+      const held = holdBack(STATE_DIR, p, o.now)
+      if (held === 'enough sent today') { left.push(b); out.fullUntil = nextUtcDay(o.now); continue }   // tomorrow
+      if (held) continue                                            // off, or it went before
+      if (problemShape(p)) { record('break_report', { step: b.step, result: `not sent: ${problemShape(p)}` }); continue }
+      try { remember(STATE_DIR, p, o.now) } catch {
+        record('break_report', { step: b.step, code: b.code, result: 'not sent: the state folder can\'t be written' })
+        left.push(...out.pending.slice(i)); break
+      }
+      const r = await sendProblem(url, p)
+      record('break_report', { step: b.step, code: b.code, error: b.error, at: b.at, result: r })
+      const answered = /^not sent: the endpoint answered (\d+)$/.exec(r)
+      const again = answered && (answered[1] === '429' || answered[1]!.startsWith('5'))
+      if (r === 'sent' || (answered && !again)) continue   // done (a refused shape, too: sending it again changes nothing)
+      // not reached (offline), full for today, or the server failing (a 5xx, or 503 while it is off): it goes again
+      // later, at most once a day for an answer
+      try { forget(STATE_DIR, p) } catch { /* then it stays marked: lost, never a loop */ }
+      if (again) out.fullUntil = nextUtcDay(o.now)
+      else out.sendFailedAt = o.now
+      left.push(...out.pending.slice(i))
+      break
+    }
+    out.pending = left
+    return out
+  } catch (e) {
+    record('break_report_error', { error: String((e as Error)?.message ?? e).slice(0, 200) })
+    return before
+  }
+}
+
 /** a condition's identity without its changing numbers, so the log gets changes only */
 const noteKey = (n: string) => n.replace(/\d+(\.\d+)?/g, '#')
 
@@ -217,6 +333,12 @@ async function tick(): Promise<number> {
     cfg: isOn(readSettings(STATE_DIR), 'phoneAlert') ? readPhoneAlertConfig(STATE_DIR) : null,
     send: (cfg, push) => sendPhoneAlert(cfg, push, STANDIN || process.env.CLAUDE_WA_NO_CONFIG ? null : fetch),
     record,
+  })
+  const oldest = db?.unanswered[0]
+  out.breaks = await reportBreaks(prev.breaks, {
+    // Claude refusing counts once she was told (a session ccd started gets its minutes to move accounts first)
+    now, health, note: action.do === 'none' ? action.note : null, blocked: out.blocked?.told.length ? out.blocked.kind : null,
+    oldestUnanswered: oldest ? { at: oldest.at, delivered: cursor != null && oldest.seq <= cursor } : null,
   })
   save(out)
   if (line) console.log(line)

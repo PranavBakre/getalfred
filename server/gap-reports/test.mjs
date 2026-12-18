@@ -229,6 +229,15 @@ test('a problem report: exactly the nine fields, each a fixed shape; no sentence
   assert.equal(checkProblem('x'.repeat(2000)).status, 413)
 })
 
+test('a break report (0.11.3): the new steps, with a fixed code; node may be empty only for a setup that stopped before it', () => {
+  for (const [step, code] of [['setup', 'HOMEBREW'], ['crash', 'ERR_MODULE_NOT_FOUND'], ['whatsapp', 'LOGGED_OUT'], ['whatsapp', 'DOWN_428'],
+    ['stuck', 'SESSION_NOT_PICKED_UP'], ['claude', 'LOGIN'], ['unanswered', 'HANDED_OVER']]) {
+    assert.ok(checkProblem(JSON.stringify({ ...problem, from: problem.version, step, code })).problem, `${step} ${code}`)
+  }
+  assert.ok(checkProblem(JSON.stringify({ ...problem, step: 'setup', node: '', error: '', code: 'NODE', at: '' })).problem)
+  assert.equal(checkProblem(JSON.stringify({ ...problem, step: 'unanswered', code: 'he said call me' })).status, 400)
+})
+
 test('kept: the report and the date only (no address, time or headers), one file a report, at most the day\'s cap across instances', async () => {
   const store = dayStore(), memo = { capped: new Set() }
   const now = () => Date.parse('2026-12-18T03:04:05Z')

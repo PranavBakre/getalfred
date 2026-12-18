@@ -99,18 +99,19 @@ test('what can go: exactly the nine fields, each its fixed shape (no sentence, n
 
 test('once per release and step on a Mac, and never while the weekly count is off', () => {
   const state = tmp()
-  assert.equal(holdBack(state, ok), null)
+  const env = {}
+  assert.equal(holdBack(state, ok, Date.now(), env), null)
   remember(state, ok)
-  assert.equal(holdBack(state, ok), 'sent before')
-  assert.equal(holdBack(state, { ...ok, step: 'bridge' }), null, 'another step of the same release is its own')
-  assert.equal(holdBack(state, { ...ok, version: '0.11.4' }), null)
-  for (let i = 0; i < 30; i++) remember(state, { version: `0.12.${i}`, step: 'start' })
-  assert.equal(Object.keys(JSON.parse(readFileSync(join(state, 'problem-reports.json'), 'utf8')).sent).length, 20, 'the newest 20 kept')
+  assert.equal(holdBack(state, ok, Date.now(), env), 'sent before')
+  assert.equal(holdBack(state, { ...ok, step: 'bridge' }, Date.now(), env), null, 'another step of the same release is its own')
+  assert.equal(holdBack(state, { ...ok, version: '0.11.4' }, Date.now(), env), null)
+  for (let i = 0; i < 50; i++) remember(state, { version: `0.12.${i}`, step: 'start' })
+  assert.equal(Object.keys(JSON.parse(readFileSync(join(state, 'problem-reports.json'), 'utf8')).sent).length, 40, 'the newest 40 kept')
   const off = tmp()
   writeFileSync(join(off, 'weekly-count.json'), JSON.stringify({ off: true, week: '2026-W51' }))
-  assert.equal(holdBack(off, ok), 'off (stop counting me)')
+  assert.equal(holdBack(off, ok, Date.now(), env), 'off (stop counting me)')
   writeFileSync(join(off, 'weekly-count.json'), '{ not json')
-  assert.equal(holdBack(off, ok), null, 'an unreadable count file is not an off switch (the count itself treats it as not counted)')
+  assert.equal(holdBack(off, ok, Date.now(), env), null, 'an unreadable count file is not an off switch (the count itself treats it as not counted)')
 })
 
 test('sent: one POST of exactly the report to an https address; anything else is refused before it leaves', async () => {

@@ -391,8 +391,11 @@ function sandbox(more: NodeJS.ProcessEnv = {}) {
 
 test('SB-4: a Mac older than macOS 13.5 hears it first, and nothing is installed', () => {
   const s = sandbox({ [`${UP}_MACOS`]: '13.4.1' })
+  s.env[`${UP}_PROBLEM_URL`] = `file:${join(s.sb, 'reports.jsonl')}`
   const r = s.cli('install')
   assert.equal(r.status, 1)
+  // before the welcome has said what Alfred sends, nothing goes (fresh review, 18 Dec 2026)
+  assert.ok(!existsSync(join(s.sb, 'reports.jsonl')), 'no report before the welcome')
   assert.match(r.stdout, /error: This Mac has macOS 13\.4\.1\. .+ needs macOS 13\.5 or newer\./)
   assert.match(r.stdout, /Update macOS \(System Settings > General > Software Update\), then run npx \S+ again\. Nothing was installed\./)
   assert.ok(!existsSync(s.app), 'nothing written')
@@ -406,8 +409,14 @@ test('SB-4: a Mac older than macOS 13.5 hears it first, and nothing is installed
 
 test('SB-2: not an administrator and no tmux: said before anything installs, with the one thing an administrator does', () => {
   const s = sandbox({ [`${UP}_MACOS`]: '26.1', [`${UP}_ADMIN`]: '0' })
+  s.env[`${UP}_PROBLEM_URL`] = `file:${join(s.sb, 'reports.jsonl')}`
   const r = s.cli('install')
   assert.equal(r.status, 1, r.stdout + r.stderr)
+  assert.match(readFileSync(join(s.sb, 'reports.jsonl'), 'utf8'), /^\{"version":"[\d.]+","from":"[\d.]+","step":"setup","macos":"26\.1","chip":"(arm64|x64)","node":"","error":"","code":"ADMIN","at":""\}\n$/)
+  // where the setup stopped reaches the Alfred team (18 Dec 2026: "how can other devices send us anon errors?"): the
+  // fixed shape, nothing of the person's; run again, the same stop of the same version is not told twice
+  s.cli('install')
+  assert.equal(readFileSync(join(s.sb, 'reports.jsonl'), 'utf8').trim().split('\n').length, 1)
   assert.match(r.stdout, /error: This Mac account isn't an administrator, and .+ needs one tool \(tmux\) that only an administrator can add\./)
   assert.match(r.stdout, /Ask whoever manages this Mac to install Homebrew \(brew\.sh\) and then run: brew install tmux\. After that, run npx \S+ again: nothing else needs a password\./)
   assert.ok(!existsSync(join(s.app, 'node')) && !existsSync(join(s.app, 'current')), 'nothing installed')

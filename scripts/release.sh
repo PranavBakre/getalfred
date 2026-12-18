@@ -13,8 +13,9 @@
 #                                          owner), then the private repo's GitHub release (needs GH_TOKEN with access)
 #
 # The tag must be on main and the tree clean: everything a person's Mac runs went through a reviewed pull request.
-# The release's own tests run twice before anything is made public, the way each updater runs them: in the npm
-# package's own layout (0.4.0 and later update from npm) and in the GitHub tarball's (0.3.1 and older).
+# The release's own tests run twice before anything is made public: in the npm package's own layout (0.4.0 and later
+# update from npm) and in the GitHub tarball's (0.3.1 and older). The package carries one quick test only (scripts/pack.ts:
+# what an older Alfred runs before it switches, 18 Dec 2026); all of the tests are put beside it here.
 emulate -L zsh; setopt err_exit pipe_fail
 ROOT=${0:A:h:h}
 cd $ROOT
@@ -54,6 +55,8 @@ selftest() {  # selftest DIR LOG [TZ]
 }
 if [[ -z $SKIP_TESTS ]]; then
   CHECK=$(mktemp -d); tar -xzf $TGZ -C $CHECK
+  [[ $(print -l $CHECK/package/test/**/*(.N:t)) == starts-here.test.ts ]] || { print -u2 "the package must carry test/starts-here.test.ts and no other test: nothing published"; exit 1 }
+  cp -R $STAGE/$NAME-$V/test/. $CHECK/package/test/
   cp $CHECK/package/runtime/package.json $CHECK/package/package.json; cp $CHECK/package/runtime/package-lock.json $CHECK/package/package-lock.json
   selftest $CHECK/package $OUT/selftest-npm.log || { print -u2 "the release's own tests failed in the npm package (see $OUT/selftest-npm.log): nothing published"; exit 1 }
   rm -rf $CHECK
