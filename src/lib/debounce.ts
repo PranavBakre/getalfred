@@ -8,8 +8,10 @@ export type Piece = {
   ts: number
   text: string
   quoted?: { id?: string; text: string; mediaType?: string; voice?: boolean }
-  /** someone else's message he passed on (WhatsApp's Forwarded label) */
+  /** a message he passed on (WhatsApp's Forwarded label) */
   forwarded?: boolean
+  /** the bridge's own note on a forwarded piece, kept out from under its label */
+  note?: string
   imagePath?: string
   attachmentPath?: string
   mediaType?: string
@@ -23,7 +25,7 @@ export type Merged = {
   text: string
   quoted?: { id?: string; text: string; mediaType?: string; voice?: boolean }
   /** each piece's own words with its quote and Forwarded label, in order */
-  parts: Pick<Piece, 'text' | 'quoted' | 'forwarded'>[]
+  parts: Pick<Piece, 'text' | 'quoted' | 'forwarded' | 'note'>[]
   imagePaths: string[]
   attachmentPaths: string[]
 }
@@ -84,7 +86,7 @@ export function merge(ps: Piece[]): Merged {
     ts: ps[ps.length - 1]!.ts,
     text: ps.map(p => p.text).filter(Boolean).join('\n'),
     quoted: ps.find(p => p.quoted)?.quoted,
-    parts: ps.map(p => ({ text: p.text, ...(p.quoted ? { quoted: p.quoted } : {}), ...(p.forwarded ? { forwarded: true } : {}) })),
+    parts: ps.map(p => ({ text: p.text, ...(p.quoted ? { quoted: p.quoted } : {}), ...(p.forwarded ? { forwarded: true } : {}), ...(p.note ? { note: p.note } : {}) })),
     imagePaths: ps.flatMap(p => (p.imagePath ? [p.imagePath] : [])),
     attachmentPaths: ps.flatMap(p => (p.attachmentPath ? [p.attachmentPath] : [])),
   }
@@ -96,11 +98,11 @@ export function renderForClaude(m: Merged, quoteLimit = 500): string {
   if (!m.parts.some(p => p.forwarded) && quotes.size <= 1) return m.quoted?.text ? `${replyingTo(m.quoted, quoteLimit)}\n\n${m.text}` : m.text
   return m.parts
     .filter(p => p.text || p.quoted?.text)
-    .map(p => [p.forwarded ? FORWARDED : '', p.quoted?.text ? replyingTo(p.quoted, quoteLimit) : '', p.text].filter(Boolean).join('\n'))
+    .map(p => [p.forwarded ? FORWARDED : '', p.quoted?.text ? replyingTo(p.quoted, quoteLimit) : '', p.text].filter(Boolean).join('\n') + (p.note ? `\n\n${p.note}` : ''))
     .join('\n\n')
 }
 
-const FORWARDED = "[Forwarded: someone else's message he passed on]"
+const FORWARDED = '[Forwarded: a message he passed on, not words he typed]'
 
 function replyingTo(quoted: NonNullable<Piece['quoted']>, quoteLimit: number): string {
   // a quoted voice note carries its whole transcript: he quoted it so it would be heard

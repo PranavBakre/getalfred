@@ -765,10 +765,10 @@ export class Relay {
       else if (p.mediaType === 'ptt' || p.mediaType === 'audio') text = text || `[voice note: ${p.mediaError ?? 'no transcript'}]`
       else if (p.mediaType && !text) text = `[${p.mediaType}]`
       const ctx = bridgeContext(p)
-      if (ctx) text = `${text}\n\n${ctx}`
+      if (ctx && !p.forwarded) text = `${text}\n\n${ctx}`
       this.onTyping()
       this.debouncer.push({
-        seq: row.seq, id: p.id, ts: p.ts, text, quoted: p.quoted, forwarded: !!p.forwarded,
+        seq: row.seq, id: p.id, ts: p.ts, text, quoted: p.quoted, forwarded: !!p.forwarded, ...(ctx && p.forwarded ? { note: ctx } : {}),
         imagePath: p.imagePath, attachmentPath: p.attachmentPath, mediaType: p.transcript ? 'voice' : p.mediaType,
       }, p.routed ? 400 : undefined) // the bridge already held it for the quick talker (and merged a burst): no second long wait
     } else if (row.kind === 'draft_result') {
